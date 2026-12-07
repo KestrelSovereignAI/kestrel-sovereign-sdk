@@ -10,6 +10,11 @@ All notable changes to this project are documented in this file.
   command prefix, whatever order the tools are declared in: `!recall` no
   longer claims `!recall-types`, and `!context stash pop` reaches
   `!context stash` rather than `!context`. Matching ignores case.
+- `AgentTool.can_handle_command` applies the same whole-word rule through
+  `resolve_command_prefix` instead of a raw `startswith`: a tool handles a
+  line only when its command prefix is the whole line or is followed by
+  whitespace. `!recall` handles `!recall foo` but no longer `!recall-types`.
+  Matching now ignores case and the amount of whitespace between words.
 
 ### Added
 

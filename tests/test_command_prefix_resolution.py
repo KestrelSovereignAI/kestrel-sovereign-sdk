@@ -1,4 +1,5 @@
-"""``Feature.get_skill_for_command`` resolves whole words, longest first."""
+"""``Feature.get_skill_for_command`` and ``AgentTool.can_handle_command``
+resolve whole words, longest first."""
 
 from __future__ import annotations
 
@@ -7,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from kestrel_sdk.features.base import Feature
-from kestrel_sdk.tools import resolve_command_prefix
+from kestrel_sdk.tools import AgentTool, resolve_command_prefix
 
 
 CONTEXT = {
@@ -70,3 +71,42 @@ def test_resolve_command_prefix_returns_the_target_of_the_longest_prefix(ordered
     assert resolve_command_prefix("!context stash pop", ordered) == "context_stash"
     assert resolve_command_prefix("!recall-types", ordered) is None
     assert resolve_command_prefix("!context", []) is None
+
+
+def _handles(prefix, line):
+    tool = SimpleNamespace(schema=SimpleNamespace(command_prefix=prefix))
+    return AgentTool.can_handle_command(tool, line)
+
+
+@pytest.mark.parametrize(
+    ("prefix", "line"),
+    [
+        ("!recall", "!recall"),
+        ("!recall", "!recall foo"),
+        ("!recall", "  !recall\tfoo  "),
+        ("!recall", "!RECALL foo"),
+        ("!Recall", "!recall foo"),
+        ("!context stash", "!context stash pop"),
+        ("!context stash", "!context   stash"),
+    ],
+)
+def test_can_handle_command_accepts_the_prefix_as_whole_words(prefix, line):
+    assert _handles(prefix, line) is True
+
+
+@pytest.mark.parametrize(
+    ("prefix", "line"),
+    [
+        ("!recall", "!recall-types"),
+        ("!recall", "!recalls"),
+        ("!recall", "!recall=foo"),
+        ("!recall", "say !recall foo"),
+        ("!context stash", "!context"),
+        ("!context stash", "!context stashed"),
+        ("!recall", ""),
+        (None, "!recall"),
+        ("", "!recall"),
+    ],
+)
+def test_can_handle_command_rejects_anything_but_whole_words(prefix, line):
+    assert _handles(prefix, line) is False
