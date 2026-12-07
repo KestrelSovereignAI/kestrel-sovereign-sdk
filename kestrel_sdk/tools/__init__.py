@@ -12,6 +12,7 @@ from .base import (
     coerce_json_value,
     coerce_tool_arguments,
 )
+from .command_prefix import resolve_command_prefix
 from .parts import current_tool_result_parts, tool_result_parts_buffer
 from .native_action import NativeAction, NativeActionContext
 from .result import ToolResult, ToolResultStatus
@@ -30,6 +31,7 @@ __all__ = [
     "NativeActionContext",
     "coerce_json_value",
     "coerce_tool_arguments",
+    "resolve_command_prefix",
     "ToolCategory",
     "ToolParameter",
     "ToolSchema",

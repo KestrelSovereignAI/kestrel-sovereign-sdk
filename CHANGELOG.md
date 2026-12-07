@@ -4,6 +4,18 @@ All notable changes to this project are documented in this file.
 
 ## Unreleased
 
+### Fixed
+
+- `Feature.get_skill_for_command` matches whole words and prefers the longest
+  command prefix, whatever order the tools are declared in: `!recall` no
+  longer claims `!recall-types`, and `!context stash pop` reaches
+  `!context stash` rather than `!context`. Matching ignores case.
+
+### Added
+
+- `kestrel_sdk.tools.resolve_command_prefix`, the one word-boundary,
+  longest-prefix command resolver, for hosts to route with.
+
 ## 0.53.1
 
 ### Fixed
