@@ -12,6 +12,7 @@ import pytest
 import kestrel_sdk
 import kestrel_sdk.features as feature_contracts
 import kestrel_sdk.operator as operator_contracts
+import kestrel_sdk.tools as tool_contracts
 from kestrel_sdk.features import Feature, HostFeature
 
 
@@ -104,6 +105,12 @@ def test_feature_package_exports_contribution_contracts() -> None:
     assert FEATURE_CONTRIBUTION_EXPORTS.issubset(feature_contracts.__all__)
     for name in FEATURE_CONTRIBUTION_EXPORTS:
         assert hasattr(feature_contracts, name), name
+
+
+def test_tools_package_exports_the_one_command_prefix_resolver() -> None:
+    """Core imports it from here; dropping it from ``__all__`` must fail (#4308)."""
+    assert "resolve_command_prefix" in tool_contracts.__all__
+    assert callable(tool_contracts.resolve_command_prefix)
 
 
 def test_run_contract_surface_has_one_canonical_name_per_model() -> None:

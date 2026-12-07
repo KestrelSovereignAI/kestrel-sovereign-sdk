@@ -2,7 +2,24 @@
 
 All notable changes to this project are documented in this file.
 
-## Unreleased
+## 0.56.0 (2026-12-07)
+
+### Fixed
+
+- `Feature.get_skill_for_command` matches whole words and prefers the longest
+  command prefix, whatever order the tools are declared in: `!recall` no
+  longer claims `!recall-types`, and `!context stash pop` reaches
+  `!context stash` rather than `!context`. Matching ignores case.
+- `AgentTool.can_handle_command` applies the same whole-word rule through
+  `resolve_command_prefix` instead of a raw `startswith`: a tool handles a
+  line only when its command prefix is the whole line or is followed by
+  whitespace. `!recall` handles `!recall foo` but no longer `!recall-types`.
+  Matching now ignores case and the amount of whitespace between words.
+
+### Added
+
+- `kestrel_sdk.tools.resolve_command_prefix`, the one word-boundary,
+  longest-prefix command resolver, for hosts to route with.
 
 ## 0.53.1
 

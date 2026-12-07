@@ -15,6 +15,7 @@ from types import MappingProxyType
 from typing import Any, Dict, List, Mapping, Optional, Protocol
 from enum import Enum
 
+from .command_prefix import resolve_command_prefix
 from .native_action import NativeAction, NativeActionContext
 
 logger = logging.getLogger(__name__)
@@ -586,16 +587,20 @@ class AgentTool(ABC):
         """
         Check if this tool can handle a user command.
 
+        The tool's ``command_prefix`` must open the input as whole words: the
+        input is the prefix itself or continues with whitespace after it.
+        ``!recall`` handles ``!recall foo`` but not ``!recall-types`` or
+        ``!recalls``. Case and the amount of whitespace between words are
+        ignored, exactly as in ``resolve_command_prefix``, which decides it.
+
         Args:
             user_input: Raw user input string
 
         Returns:
             True if this tool should handle the command
         """
-        if not self.schema.command_prefix:
-            return False
-
-        return user_input.strip().startswith(self.schema.command_prefix)
+        prefix = self.schema.command_prefix
+        return resolve_command_prefix(user_input, ((prefix, True),)) is True
 
     def parse_command_args(self, user_input: str) -> Dict[str, Any]:
         """

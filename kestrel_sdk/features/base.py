@@ -33,6 +33,7 @@ from typing import (
 
 from kestrel_sdk.logging_summary import content_log_summary
 from kestrel_sdk.resources import ResourceOutcomeUnknown, observed_outcome_unknown
+from kestrel_sdk.tools.command_prefix import resolve_command_prefix
 from kestrel_sdk.tools.base import (
     ToolSchema,
     ToolParameter,
@@ -447,11 +448,15 @@ class Feature(ABC):
         return skills
 
     def get_skill_for_command(self, command: str) -> Optional[str]:
-        """Find the skill that handles a given command prefix."""
-        for tool in self.get_tools():
-            if tool.schema.command_prefix and command.startswith(tool.schema.command_prefix):
-                return tool.name
-        return None
+        """Find the skill whose command prefix opens ``command``.
+
+        Whole words, longest prefix first, whatever order ``get_tools()``
+        declares them in: see ``resolve_command_prefix``.
+        """
+        return resolve_command_prefix(
+            command,
+            ((tool.schema.command_prefix, tool.name) for tool in self.get_tools()),
+        )
 
     def to_orchestrator_tool(self) -> Dict[str, Any]:
         """Convert this feature to an orchestrator-level tool definition."""
