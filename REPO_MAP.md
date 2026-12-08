@@ -5,7 +5,7 @@ regenerate via `python scripts/generate_repo_map.py` (refreshed nightly by
 `.github/workflows/repo-map.yml`). No timestamp on purpose: the nightly job
 commits only when the tree actually changes; `git log REPO_MAP.md` has the date.
 
-**Scope:** 361 tracked files (329 `.py`, 10 `.md`, 22 other). Excludes caches, lockfiles, and build artifacts.
+**Scope:** 363 tracked files (331 `.py`, 10 `.md`, 22 other). Excludes caches, lockfiles, and build artifacts.
 
 **Format per file:** `path — one-line purpose` plus the public top-level Python symbols on the next line
 (classes and functions; private `_name` skipped).
@@ -450,6 +450,8 @@ Repo entry points and standard project files.
 - **kestrel_sdk/tools/__init__.py** — Kestrel SDK — Tool interfaces.
 - **kestrel_sdk/tools/base.py** — Base classes and interfaces for Kestrel agent tools.
   - `def coerce_json_value(value, param_type, nullable)`; `class ToolCategory`; `class ToolParameter`; `def coerce_tool_arguments(tool_name, parameters, arguments)`; `class ToolSchema`; `class GovernedToolBinding`; `class CommandParseError`; `class AgentTool`; `…`
+- **kestrel_sdk/tools/command_prefix.py** — The one resolver for ``!command`` prefixes.
+  - `def resolve_command_prefix(command, prefixes)`
 - **kestrel_sdk/tools/deferred.py** — In-process render delivery after the host completes post-tool policy.
   - `class FinalizedToolResult`; `class ToolPublicationContext`; `class DeferredToolResultHost`; `class ToolPublicationHost`; `class DeferredToolResult`
 - **kestrel_sdk/tools/native_action.py** — Registered native tool actions and their content-free identity context.
@@ -543,6 +545,8 @@ Repo entry points and standard project files.
   - `class EchoChannel`; `class EchoDeliveryProvider`; `def test_async_channel_contract()`; `def test_async_delivery_contract()`; `def test_output_event_envelope_serializes_destination()`; `def test_entry_point_group_constants_are_stable()`
 - **tests/test_command_argument_binding.py** — ``!command`` argument binding: quoting, ``name=value`` and named failures (#73).
   - `def feature()`; `class TestFreeTextFirstParameter`; `class TestJsonArgumentWithSpaces`; `class TestNameValueBinding`; `class TestQuoting`; `class TestArgumentCount`
+- **tests/test_command_prefix_resolution.py** — ``Feature.get_skill_for_command`` and ``AgentTool.can_handle_command`` resolve whole words, longest first.
+  - `def test_get_skill_for_command(ordered, command, skill)`; `def test_tools_without_a_prefix_are_skipped_and_the_first_duplicate_wins()`; `def test_resolve_command_prefix_returns_the_target_of_the_longest_prefix(ordered)`; `def test_can_handle_command_accepts_the_prefix_as_whole_words(prefix, line)`; `def test_can_handle_command_rejects_anything_but_whole_words(prefix, line)`
 - **tests/test_computer_artifact_contracts.py** — Untrusted boundary and cross-producer invariants, without runtime imports.
   - `def environment()`; `def source(path, content)`; `def test_wire_round_trip_is_strict_frozen_and_provider_neutral()`; `def test_quote_digest_binds_constraints_without_set_or_timezone_ambiguity()`; `def test_environment_constraints_cannot_be_silently_weakened(changes)`; `def test_failed_or_lost_environment_is_not_physical_release()`; `def test_control_state_cannot_claim_agent_authority_after_handoff(state, controller)`; `def test_action_envelope_rejects_invented_or_malformed_actions()`; `…`
 - **tests/test_conformance.py** — Tests for kestrel_sdk.testing — the plugin-author conformance helpers.
@@ -620,7 +624,7 @@ Repo entry points and standard project files.
 - **tests/test_payer_policy.py** — Tests for kestrel_sdk.payer_policy.
   - `class TestEnums`; `class TestSupportMatrix`; `class TestPayerSpec`; `class TestPayerPolicy`; `class TestTOMLRoundTrip`; `class TestResolvedResource`
 - **tests/test_public_contract_exports.py** — Public import and compatibility guarantees for row-1 SDK contracts.
-  - `def test_operator_package_exports_complete_contract_surface()`; `def test_top_level_selectively_reexports_canonical_operator_contracts()`; `def test_feature_package_exports_contribution_contracts()`; `def test_run_contract_surface_has_one_canonical_name_per_model()`; `def test_sdk_contract_imports_have_no_runtime_framework_dependency()`; `def test_feature_base_modules_do_not_runtime_import_contribution_models()`; `def test_historic_base_module_ui_annotation_resolves_at_runtime()`; `def test_all_contribution_method_annotations_resolve_without_extra_globals()`; `…`
+  - `def test_operator_package_exports_complete_contract_surface()`; `def test_top_level_selectively_reexports_canonical_operator_contracts()`; `def test_feature_package_exports_contribution_contracts()`; `def test_tools_package_exports_the_one_command_prefix_resolver()`; `def test_run_contract_surface_has_one_canonical_name_per_model()`; `def test_sdk_contract_imports_have_no_runtime_framework_dependency()`; `def test_feature_base_modules_do_not_runtime_import_contribution_models()`; `def test_historic_base_module_ui_annotation_resolves_at_runtime()`; `…`
 - **tests/test_resource_digest_validation.py** — Shared UTC digest normalization handles offset range failures consistently.
   - `def test_normalization_preserves_existing_aware_utc_wire_identity()`; `def test_environment_and_workspace_digest_offsets_never_escape_as_raw_overflow(edge)`; `def test_environment_and_workspace_json_keep_original_instants_and_digests(offset)`; `def test_non_json_offset_conversion_overflow_is_a_validation_error(value)`
 - **tests/test_resource_outcome_unknown.py** — Unknown delivery facts survive explicit nesting without inventing authority.
