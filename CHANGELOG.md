@@ -2,6 +2,19 @@
 
 All notable changes to this project are documented in this file.
 
+## Unreleased
+
+### Added
+
+- `kestrel_sdk.objectstore`, a provider-neutral `ObjectStore` (#4412 L0):
+  `load`, `load_if_exists`, `save`, `save_if_absent`,
+  `write_if_version_matches`, `delete`, `delete_prefix`, `presigned_url`,
+  `durable_url`, `head` and `stat`, reporting `ObjectStat(version, size,
+  metadata)` with an opaque version. Conditional writes refuse by name.
+- Backends for Google Cloud Storage, Azure Blob Storage and Amazon S3 behind
+  the new `[gcs]`, `[azure]` and `[s3]` extras. No backend defaults to a
+  bucket. The base install still needs only pydantic and idna.
+
 ## 0.56.0 (2026-12-07)
 
 ### Fixed

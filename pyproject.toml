@@ -62,6 +62,12 @@ a2a = [
 # Optional native clients; outbound URL policy itself has no HTTP dependency.
 httpx = ["kestrel-sovereign-sdk[tls]", "httpx>=0.28.1,<1", "httpcore[asyncio]>=1.0.9,<2"]
 httpx2 = ["kestrel-sovereign-sdk[tls]", "httpx2>=2.13.1,<3", "httpcore2[asyncio]>=2.13.1,<3"]
+# Provider-neutral object storage backends (kestrel_sdk.objectstore). The
+# ObjectStore protocol, value types and errors need none of these; each
+# backend imports only its own client library, when it is constructed.
+gcs = ["google-cloud-storage>=3.0.0,<4"]
+azure = ["azure-storage-blob>=12.24.0,<13"]
+s3 = ["boto3>=1.35.69,<2"]
 # For feature packages that need encryption helpers
 crypto = [
     "cryptography>=42.0",
@@ -87,7 +93,7 @@ tracing = [
 ]
 # Test dependencies
 test = [
-    "kestrel-sovereign-sdk[a2a,httpx,httpx2]",
+    "kestrel-sovereign-sdk[a2a,httpx,httpx2,gcs,azure,s3]",
     "pytest>=8.0.0",
     "pytest-asyncio>=0.23.0",
     "pytest-timeout>=2.3.1",

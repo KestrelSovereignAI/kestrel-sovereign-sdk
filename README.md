@@ -60,6 +60,60 @@ The optional [acquisition-custody contract](docs/environment-acquisition.md)
 defines host-owned durable preparation for APIs without idempotent create;
 compatible host/transport integration and publication remain separate gates.
 
+## Provider-neutral object storage
+
+`kestrel_sdk.objectstore` is one `ObjectStore` protocol for bytes stored by key
+in a bucket, with backends for Google Cloud Storage, Azure Blob Storage and
+Amazon S3. It is separate from `kestrel_sdk.storage`, the CID-addressed
+IPFS/Filecoin `StorageProvider` tier.
+
+The operations are `load`, `load_if_exists`, `save`, `save_if_absent`,
+`write_if_version_matches`, `delete`, `delete_prefix`, `presigned_url`,
+`durable_url`, `head` and `stat`. Reads report `ObjectStat(version, size,
+metadata)`. Its `version` is opaque: compare it for equality only. The two
+conditional writes refuse by name with `ObjectAlreadyExistsError` and
+`VersionMismatchError`, which single-writer protocols such as a deploy lock
+build on:
+
+```python
+from kestrel_sdk.objectstore import VersionMismatchError
+from kestrel_sdk.objectstore.gcs import GCSObjectStore
+
+store = GCSObjectStore(bucket)  # None or "" raises BucketNotConfiguredError
+lease = store.save_if_absent("locks/prod", b"holder=a;renewal=0")
+try:
+    lease = store.write_if_version_matches(
+        "locks/prod", b"holder=a;renewal=1", expected_version=lease.version
+    )
+except VersionMismatchError:
+    ...  # another writer changed the lock: stop
+```
+
+| Backend | Class | Extra | `version` is |
+| --- | --- | --- | --- |
+| Google Cloud Storage | `kestrel_sdk.objectstore.gcs.GCSObjectStore` | `[gcs]` | the object generation |
+| Azure Blob Storage | `kestrel_sdk.objectstore.azure_blob.AzureBlobObjectStore` | `[azure]` | the blob ETag |
+| Amazon S3 | `kestrel_sdk.objectstore.s3.S3ObjectStore` | `[s3]` | the object ETag |
+
+No backend defaults to a bucket. A backend imports its client library only
+when constructed, and raises `MissingExtraError` naming its extra when the
+library is absent; importing `kestrel_sdk.objectstore` loads none of them.
+Keys and metadata are limited to forms all three providers store unchanged;
+the `ObjectStore` docstring gives the rules. S3 derives its ETag from the
+bytes, so a writer that relies on the version keeps its state in the bytes.
+An injected S3 client must be configured with `signature_version="s3v4"`.
+Methods block; async callers run them with `asyncio.to_thread`.
+
+Under architect ruling rv-4412-2, the package's non-backend modules import only
+the standard library and their own package, by relative import, so the
+directory can move into its own distribution with no source edit. The package
+docstring lists the triggers for that move.
+
+`tests/objectstore` runs one contract suite against in-memory fakes of all
+three providers. To run it against emulators as well, set
+`KESTREL_TEST_GCS_EMULATOR_URL` to a fake-gcs-server URL and
+`KESTREL_TEST_AZURITE_CONNECTION_STRING` to an Azurite connection string.
+
 ## Installation
 
 ```bash
@@ -225,6 +279,7 @@ in another carrier.
 - Optional: `cryptography>=42.0` (via `[crypto]` extra)
 - Optional native HTTP clients: `[httpx]` or `[httpx2]`
 - Optional native A2A models: `[a2a]`
+- Optional object storage clients: `[gcs]`, `[azure]` or `[s3]`
 - Optional certifi policy: `[tls]`, included by the HTTP clients, A2A and tracing profiles
 
 ### A2A skill contributions
