@@ -5,7 +5,7 @@ regenerate via `python scripts/generate_repo_map.py` (refreshed nightly by
 `.github/workflows/repo-map.yml`). No timestamp on purpose: the nightly job
 commits only when the tree actually changes; `git log REPO_MAP.md` has the date.
 
-**Scope:** 363 tracked files (331 `.py`, 10 `.md`, 22 other). Excludes caches, lockfiles, and build artifacts.
+**Scope:** 380 tracked files (348 `.py`, 10 `.md`, 22 other). Excludes caches, lockfiles, and build artifacts.
 
 **Format per file:** `path — one-line purpose` plus the public top-level Python symbols on the next line
 (classes and functions; private `_name` skipped).
@@ -395,6 +395,23 @@ Repo entry points and standard project files.
   - `def validate_version(expected_version)`
 - **kestrel_sdk/native_a2a_custody.py** — Offline custody verification for the packaged modified A2A SDK.
   - `def verify_vendored_a2a(root)`
+- **kestrel_sdk/objectstore/__init__.py** — Provider-neutral object storage: one ObjectStore protocol, three backends.
+- **kestrel_sdk/objectstore/_base.py** — The one place that validates ObjectStore calls before a backend runs them.
+  - `class WriteRequest`; `class ObjectStoreBase`
+- **kestrel_sdk/objectstore/_validation.py** — Argument rules shared by every backend.
+  - `def require_bucket(value)`; `def require_key(value)`; `def require_prefix(value)`; `def require_data(value)`; `def require_version(value)`; `def require_content_type(value)`; `def require_metadata(value)`; `def require_lifetime(value)`
+- **kestrel_sdk/objectstore/azure_blob.py** — Azure Blob Storage backend for the ObjectStore contract (extra ``[azure]``).
+  - `class AzureBlobObjectStore`
+- **kestrel_sdk/objectstore/errors.py** — Named errors of the ObjectStore contract.
+  - `class ObjectStoreError`; `class ObjectNotFoundError`; `class ConditionalWriteRefusedError`; `class ObjectAlreadyExistsError`; `class VersionMismatchError`; `class BucketNotConfiguredError`; `class MissingExtraError`
+- **kestrel_sdk/objectstore/gcs.py** — Google Cloud Storage backend for the ObjectStore contract (extra ``[gcs]``).
+  - `class GCSObjectStore`
+- **kestrel_sdk/objectstore/models.py** — Value types of the ObjectStore contract.
+  - `class ObjectStat`
+- **kestrel_sdk/objectstore/protocol.py** — The provider-neutral ObjectStore protocol.
+  - `class ObjectStore`
+- **kestrel_sdk/objectstore/s3.py** — Amazon S3 backend for the ObjectStore contract (extra ``[s3]``).
+  - `class S3ObjectStore`
 - **kestrel_sdk/operator/__init__.py** — Contracts for feature-owned, authorized operator execution.
 - **kestrel_sdk/operator/context.py** — Authenticated, fail-closed context for operator execution.
   - `class OperatorAuthorizationError`; `class OperatorContext`
@@ -541,6 +558,21 @@ Repo entry points and standard project files.
   - `def mock_span()`; `def mock_tracer(mock_span)`; `def patch_trace_get_tracer(mock_tracer)`; `def reload_telemetry_module(monkeypatch)`; `def test_reload_probe_restores_original_telemetry_module_identity()`; `def test_trace_function_sync_success(mock_span)`; `def test_trace_function_sync_exception(mock_span)`; `def test_trace_function_sync_attribute_extractor_called(mock_span)`; `…`
 - **tests/native_a2a/utils/test_version_validation.py** — Tests for version validation decorators.
   - `class TestHandler`; `async def test_validate_version_success()`; `async def test_validate_version_case_insensitive()`; `async def test_validate_version_mismatch()`; `async def test_validate_version_missing_defaults_to_0_3()`; `async def test_validate_version_async_gen_success()`; `async def test_validate_version_async_gen_failure()`; `async def test_validate_version_no_context()`; `…`
+- **tests/objectstore/__init__.py** — —
+- **tests/objectstore/conftest.py** — Every ObjectStore backend the contract suite runs against.
+  - `class StoreTarget`; `def target(request, monkeypatch)`
+- **tests/objectstore/emulators.py** — Credentials for the GCS emulator suite.
+  - `def emulator_signing_credentials()`
+- **tests/objectstore/fakes.py** — In-memory stand-ins for GCS, Azure Blob and S3, for the ObjectStore contract suite.
+  - `class StoredObject`; `class FakeGCS`; `class FakeGCSClient`; `class FakeGCSBucket`; `class FakeGCSBlob`; `class FakeAzure`; `class FakeBlobServiceClient`; `class FakeContainerClient`; `…`
+- **tests/objectstore/test_backends.py** — What each backend adds to the contract: extras, buckets and provider mapping.
+  - `def test_backend_without_its_extra_fails_naming_the_extra(extra)`; `def test_unset_bucket_is_refused_by_name(backend, bucket)`; `def test_malformed_bucket_names_are_refused(backend, bucket)`; `def test_non_string_bucket_is_refused(backend)`; `def test_no_backend_defaults_its_bucket(cls)`; `def test_unset_bucket_is_refused_before_any_default_client_is_built(monkeypatch)`; `def gcs()`; `def test_gcs_default_client_uses_application_default_credentials(monkeypatch)`; `…`
+- **tests/objectstore/test_contract.py** — The one ObjectStore contract suite, run against every backend target.
+  - `def test_every_backend_is_an_object_store(target)`; `def test_save_then_load_round_trips_bytes_and_stat(target, key)`; `def test_empty_object_round_trips(target)`; `def test_missing_object_reads(target)`; `def test_load_if_exists_returns_stored_bytes(target)`; `def test_save_replaces_bytes_and_metadata_without_merging(target)`; `def test_save_if_absent_creates(target)`; `def test_save_if_absent_refuses_an_existing_object(target)`; `…`
+- **tests/objectstore/test_import_rules.py** — Architect ruling rv-4412-2: kestrel_sdk.objectstore can be lifted out unedited.
+  - `def import_violations(source, path)`; `def test_k1_non_backend_modules_import_only_the_stdlib_and_their_package()`; `def test_k1_check_flags_every_forbidden_import_form(source)`; `def test_k1_check_accepts_the_stdlib_and_relative_imports()`; `def test_k2_package_lifts_under_another_name_behind_a_stdlib_only_hook()`; `def test_k2_importing_objectstore_loads_no_backend_client_library()`; `def test_k3_backend_imports_only_its_own_client_library(backend)`; `def test_k3_backend_imports_its_client_library_only_inside_functions(backend)`; `…`
+- **tests/objectstore/test_values.py** — ObjectStat, the named errors and the package's public surface.
+  - `def test_public_surface()`; `def test_object_stat_is_immutable_and_owns_its_metadata()`; `def test_object_stat_compares_and_hashes_by_value()`; `def test_object_stat_refuses_malformed_fields(fields, error)`; `def test_object_stat_accepts_metadata_written_by_other_tools()`; `def test_error_hierarchy()`; `def test_errors_carry_their_facts()`
 - **tests/test_channel_delivery_contracts.py** — —
   - `class EchoChannel`; `class EchoDeliveryProvider`; `def test_async_channel_contract()`; `def test_async_delivery_contract()`; `def test_output_event_envelope_serializes_destination()`; `def test_entry_point_group_constants_are_stable()`
 - **tests/test_command_argument_binding.py** — ``!command`` argument binding: quoting, ``name=value`` and named failures (#73).
