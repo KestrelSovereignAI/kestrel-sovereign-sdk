@@ -2,6 +2,15 @@
 
 All notable changes to this project are documented in this file.
 
+## 0.58.0 (2026-12-16)
+
+### Added
+
+- Public HTTPS webhooks with bounded JSON receipts and a pre-dispatch authorization hook.
+- Private channel contracts for direct texts, media notices, delivery updates and reply buttons.
+- Exact spending windows, cost ceilings and budget snapshots for sponsored work.
+
+
 ## 0.57.0 (2026-12-15)
 
 ### Added

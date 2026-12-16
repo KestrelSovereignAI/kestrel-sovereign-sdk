@@ -347,6 +347,14 @@ transports and bypass the pinning boundary. TLS uses each native client's trust
 store and honors `SSL_CERT_FILE` / `SSL_CERT_DIR`; httpx uses certifi by default,
 while httpx2 uses the operating system store.
 
+`kestrel_sdk.webhooks.post_webhook_json()` sends one JSON object using the
+SDK's `httpx` extra. It validates and pins the HTTPS destination, supports an
+optional bearer credential, returns the HTTP status, and closes the response
+without reading its body by default. Use `on_accept` for a bounded JSON
+object from a successful response. The optional `before_dispatch` guard
+may await a durable claim after DNS validation. A `WebhookOutcomeUnknown` requires reconciliation
+before another send. The SDK never follows a webhook redirect or retries a POST.
+
 ## Usage
 
 ```python
@@ -810,6 +818,42 @@ concurrency. Ingress is rejected once shutdown or restart-required lifecycle
 fencing begins, and public errors never reflect handler exceptions or payload
 values.
 
+### Private channel callbacks
+
+Use `kestrel_sdk.channels.webhook.CHANNEL_WEBHOOK` (`channel-webhook-v1`)
+for providers whose signed JSON the host can verify on the original bytes.
+The host selects an account from its own configuration, checks the signature
+and sends bounded JSON to that account's isolated normalizer. A service
+registers the capability with `register_host_ingress` and returns
+`ChannelCallback(...).to_payload()` or `None` to reject the batch.
+
+The host validates the result with `ChannelCallback.from_payload` and checks
+the returned account before routing. Only `IncomingText` can reach cognition.
+`UnsupportedMedia` contains just the direct envelope so the host can offer
+a text-only notice. Treat the peer as opaque. The phone field is optional.
+`DeliveryUpdate` carries a status for an earlier send. An empty event list
+means there is nothing to process. Only acknowledge accepted work after
+durable admission. No callback field selects a tenant or authorizes a reply.
+Require the negotiated capability on both sides. For a simple outbound JSON
+notification without conversation state, use `post_webhook_json`.
+
+For private replies, bind a `PrivateReply` to the authenticated inbound
+event in host code. An isolated feature can implement `channel-prepare-v1`
+to encode the body and `channel-accepted-v1` to turn a successful response
+into an `AcceptedReply`. Credentials, the HTTPS URL and the decision to send
+belong to the host. Never advertise these operations as agent tools.
+
+### Sponsor-funded work
+
+`kestrel_sdk.spending` defines one nonrenewing `SpendingWindow`, a
+`CostCeiling` for the entire operation and a `BudgetSnapshot` for reporting.
+Use integer USD millionths. Convert decimal liabilities with `usd_micros`,
+which rounds upward. Include every model, delivery and overhead cost.
+The fixed hold counts against the same limit for the entire window.
+Only the host can authorize paid work. Use Sovereign Core's transactional
+`SponsorBudget` for reservations and claims across processes. A local
+snapshot can be stale and grants no authority to spend.
+
 ## Idle retirement and inbound producers
 
 An isolated service that may be retired by an idle-runtime policy must declare
@@ -1103,3 +1147,12 @@ and checks agent/session access and connection lifetime on every operation.
 uv pip install kestrel-sovereign-sdk && uv pip install -e .
 uv run pytest
 ```
+
+SDK 0.57 adds opaque reply buttons for direct text turns. Populate
+`PrivateReply.buttons` with distinct `ReplyButton(choice_id=..., label=...)`
+values and keep the meaning in the trusted host. A response is an
+`IncomingSelection` with its own message ID, the original provider message
+ID in `in_reply_to`, and the opaque choice. Match all three to a still-live
+request and its account, peer and owner before deciding once. Never route
+selections to chat or infer consent from a label or text. Services without
+the private ingress contracts continue to use their original channel API.
