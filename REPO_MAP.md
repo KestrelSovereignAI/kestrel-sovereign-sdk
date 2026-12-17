@@ -5,7 +5,7 @@ regenerate via `python scripts/generate_repo_map.py` (refreshed nightly by
 `.github/workflows/repo-map.yml`). No timestamp on purpose: the nightly job
 commits only when the tree actually changes; `git log REPO_MAP.md` has the date.
 
-**Scope:** 380 tracked files (348 `.py`, 10 `.md`, 22 other). Excludes caches, lockfiles, and build artifacts.
+**Scope:** 386 tracked files (354 `.py`, 10 `.md`, 22 other). Excludes caches, lockfiles, and build artifacts.
 
 **Format per file:** `path — one-line purpose` plus the public top-level Python symbols on the next line
 (classes and functions; private `_name` skipped).
@@ -55,6 +55,8 @@ Repo entry points and standard project files.
   - `class ChannelAdapter`
 - **kestrel_sdk/channels/models.py** — Shared models for channel adapter packages.
   - `class MessageDirection`; `class DeliveryStatus`; `class ChannelMessage`; `class DeliveryReceipt`; `class ChannelConfig`
+- **kestrel_sdk/channels/webhook.py** — Private, pre-routing channel callbacks.
+  - `class IncomingText`; `class IncomingSelection`; `class ReplyButton`; `class UnsupportedMedia`; `class PrivateReply`; `class AcceptedReply`; `class DeliveryUpdate`; `class ChannelCallback`
 - **kestrel_sdk/computer_use/__init__.py** — Public visual computer-use contracts; no provider/browser runtime imports.
 - **kestrel_sdk/computer_use/acquisition.py** — Optional host-owned acquisition custody for non-idempotent native creates.
   - `class EnvironmentAcquisitionPreparation`; `class EnvironmentAcquisitionCheckpoint`; `class EnvironmentAcquisitionStorage`; `class EnvironmentAcquisitionAttempt`; `class EnvironmentAcquisitionCustody`; `class CustodiedEnvironmentProvider`
@@ -442,6 +444,8 @@ Repo entry points and standard project files.
 - **kestrel_sdk/signals/__init__.py** — Kestrel SDK — Signal Dispatcher interfaces.
 - **kestrel_sdk/signals/models.py** — Signal Dispatcher data model — public contract.
   - `class SignalMode`; `class Trust`; `class Urgency`; `class Visibility`; `class Status`; `class ResourceLock`; `class CausationFrame`; `class RateLimit`; `…`
+- **kestrel_sdk/spending.py** — Exact, nonrenewing sponsor limits for hosts that authorize paid work.
+  - `def validate_micros(amount)`; `def usd_micros(value)`; `class Expense`; `class CostCeiling`; `class SpendingWindow`; `class BudgetSnapshot`
 - **kestrel_sdk/storage/__init__.py** — Kestrel SDK — Storage provider interfaces.
 - **kestrel_sdk/storage/database/__init__.py** — Kestrel SDK — relational database surface for feature packages.
 - **kestrel_sdk/storage/database/interface.py** — Database backend ABC.
@@ -491,6 +495,8 @@ Repo entry points and standard project files.
   - `class VoiceInfo`; `class VoiceConfig`; `class PersonalityFingerprint`; `def match_voice(personality, available_voices)`; `def split_sentences(text)`; `class TTSProvider`; `class STTProvider`
 - **kestrel_sdk/voice/conversation_base.py** — ConversationProvider — speech-to-speech provider contract.
   - `class AudioFormat`; `class TurnDetectionConfig`; `class ToolDef`; `class RealtimeTransport`; `class ConversationCapabilities`; `class EphemeralClientSecret`; `class RealtimeClientSession`; `class VoiceToolCall`; `…`
+- **kestrel_sdk/webhooks.py** — Send a JSON webhook over the SDK's public, DNS-pinned HTTPS transport.
+  - `class WebhookRequestError`; `class WebhookOutcomeUnknown`; `async def post_webhook_json(url, payload)`
 - **kestrel_sdk/workspaces/__init__.py** — Optional bounded transfer between a leased workspace and saved artifacts.
 - **kestrel_sdk/workspaces/models.py** — Bounded workspace transfer records.
   - `class TransferLimits`; `class WorkspaceRequest`; `class WorkspaceExportRequest`; `class WorkspaceSnapshot`; `class WorkspaceImportRequest`; `class WorkspaceMaterialization`; `class WorkspaceTransferStatus`
@@ -575,6 +581,8 @@ Repo entry points and standard project files.
   - `def test_public_surface()`; `def test_object_stat_is_immutable_and_owns_its_metadata()`; `def test_object_stat_compares_and_hashes_by_value()`; `def test_object_stat_refuses_malformed_fields(fields, error)`; `def test_object_stat_accepts_metadata_written_by_other_tools()`; `def test_error_hierarchy()`; `def test_errors_carry_their_facts()`
 - **tests/test_channel_delivery_contracts.py** — —
   - `class EchoChannel`; `class EchoDeliveryProvider`; `def test_async_channel_contract()`; `def test_async_delivery_contract()`; `def test_output_event_envelope_serializes_destination()`; `def test_entry_point_group_constants_are_stable()`
+- **tests/test_channel_webhook.py** — —
+  - `def test_callback_round_trip_keeps_direct_text_and_receipt_separate()`; `def test_invalid_or_owner_bearing_event_is_rejected_without_quoting_text(extra)`; `def test_callback_enforces_the_existing_private_rpc_byte_limit()`; `def test_private_reply_excludes_attachments_and_alternate_destinations()`; `async def test_bounded_webhook_receipt()`; `def test_button_round_trip_separates_opaque_choices_from_authority()`
 - **tests/test_command_argument_binding.py** — ``!command`` argument binding: quoting, ``name=value`` and named failures (#73).
   - `def feature()`; `class TestFreeTextFirstParameter`; `class TestJsonArgumentWithSpaces`; `class TestNameValueBinding`; `class TestQuoting`; `class TestArgumentCount`
 - **tests/test_command_prefix_resolution.py** — ``Feature.get_skill_for_command`` and ``AgentTool.can_handle_command`` resolve whole words, longest first.
@@ -667,6 +675,8 @@ Repo entry points and standard project files.
   - `def test_accelerated_profile_keeps_actual_collection_on_normal_startup_budget(tmp_path)`; `def test_progress_longer_than_diagnostic_interval_does_not_dump_healthy_frames(tmp_path, test_fails)`; `def test_inactivity_diagnostics_survive_test_teardown_and_original_shutdown(tmp_path, phase)`; `def test_invalid_diagnostic_interval_refuses_before_pytest(tmp_path, interval)`; `def test_actual_driver_keeps_diagnostics_through_original_interpreter_exit(tmp_path, test_fails)`
 - **tests/test_security_encryption.py** — Tests for SDK encryption key derivation and migration behavior.
   - `def key_shape(request, monkeypatch, tmp_path)`; `def clear_master_key_cache()`; `def test_passphrase_master_key_uses_salted_pbkdf2_600k(monkeypatch, tmp_path)`; `def test_env_passphrase_without_salt_warns_once_and_uses_legacy(monkeypatch, caplog, tmp_path)`; `def test_same_passphrase_and_env_salt_yield_same_key_across_derivations(monkeypatch)`; `def test_key_file_passphrase_persists_salt_next_to_key(monkeypatch, tmp_path)`; `def test_key_file_salt_is_published_privately_without_temp_files(monkeypatch, tmp_path)`; `def test_concurrent_first_starts_converge_on_one_durable_salt(tmp_path)`; `…`
+- **tests/test_spending.py** — —
+  - `def test_rounds_costs_up_independently_of_context()`; `def test_invalid_dollars(bad)`; `def test_rejects_unbounded_totals(bad)`; `def test_nonrenewing_window_respects_holds_and_pause()`; `def test_fixed_exposure_is_part_of_the_same_limit()`
 - **tests/test_timeline_protocol.py** — Tests for timeline protocols.
   - `class StubTimeline`; `class StubEvent`; `class StubPerson`; `def test_timeline_protocol_conformance()`; `def test_timeline_protocol_optional_subject_name()`; `def test_event_protocol_conformance()`; `def test_event_protocol_optional_fields()`; `def test_person_protocol_conformance()`; `…`
 - **tests/test_timeline_sharing.py** — Tests for timeline sharing protocols.
@@ -695,5 +705,7 @@ Repo entry points and standard project files.
   - `async def test_single_tool_providers_remain_batch_compatible()`; `async def test_parallel_provider_can_commit_one_batch()`; `def test_conversation_capabilities_serialize_specialized_tools()`; `def test_legacy_provider_gets_conservative_capabilities()`; `def test_provider_scoped_voices_do_not_leak_between_catalogs()`; `def test_provider_scoped_voice_keys_are_normalized()`; `def test_transcript_updates_can_declare_cumulative_corrections()`; `def test_legacy_tts_provider_gets_format_capabilities()`; `…`
 - **tests/test_waitable.py** — Tests for the Waitable provider contract.
   - `class TestOutcome`; `class TestWaitStatus`; `class TestWaitableProtocol`; `class TestMonitorableWaitable`
+- **tests/test_webhooks.py** — —
+  - `class RecordedHTTPStream`; `def wire(monkeypatch)`; `async def test_post_preserves_the_signed_target_and_retires_without_reading_body(wire, caplog, bearer)`; `async def test_redirect_is_never_followed(wire)`; `async def test_read_failure_is_unknown_and_not_retried(wire, caplog)`; `async def test_connection_failure_is_reported_as_not_sent(wire, error)`; `async def test_cancelled_request_closes_the_original_connection(wire)`; `async def test_invalid_input_fails_before_dispatch(wire, url, payload, kwargs, …)`; `…`
 - **tests/test_workspace_contracts.py** — Transfer bounds, identity and source/receipt integrity at the SDK boundary.
   - `def request()`; `def test_export_snapshot_is_exact_and_within_admitted_bounds()`; `def test_transfer_identity_binds_source_epoch_destination_limits_and_canonical_order()`; `def test_completed_materialization_needs_correlated_receipt()`; `def test_entrypoint_factories_have_an_explicit_private_configuration_channel()`; `def test_key_and_url_reject_control_and_display_spoofing(value)`; `def test_artifact_paths_reject_remaining_visual_and_device_aliases(path)`; `def test_screen_and_session_require_bounded_visual_capability()`; `…`
