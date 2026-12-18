@@ -98,3 +98,75 @@ class BudgetSnapshot:
             and self.window.starts_at <= now < self.window.ends_at
             and validate_micros(additional) <= self.remaining
         )
+
+
+@dataclass(frozen=True, slots=True)
+class InferenceTariff:
+    """Prepaid exposure for ONE physical request. Rates are USD micros per million tokens.
+
+    Input must cover the provider's enforced context limit, including hidden
+    framing, history and tools. A token-count estimate is not an upper bound.
+    The host must constrain output and route prices at the provider boundary.
+    """
+
+    context_tokens: int
+    output_tokens: int
+    input_rate: int
+    output_rate: int
+    surcharge_bps: int
+    request_micros: int = 0
+
+    def __post_init__(self):
+        for value in (self.context_tokens, self.output_tokens, self.input_rate, self.output_rate):
+            if not validate_micros(value):
+                raise ValueError("A paid inference tariff requires positive rates and limits")
+        validate_micros(self.surcharge_bps)
+        validate_micros(self.request_micros)
+        if self.output_tokens > self.context_tokens:
+            raise ValueError("Output exceeds the context limit")
+        self.ceiling()
+
+    def ceiling(self, *, output_tokens: int | None = None) -> int:
+        """Round each line and the combined surcharge upward, using only integers."""
+        output = self.output_tokens if output_tokens is None else output_tokens
+        if not validate_micros(output) or output > self.output_tokens:
+            raise ValueError("Output is outside the approved range")
+        base = (
+            (self.input_rate * self.context_tokens + 999_999) // 1_000_000
+            + (self.output_rate * output + 999_999) // 1_000_000
+            + self.request_micros
+        )
+        return validate_micros((base * (10_000 + self.surcharge_bps) + 9_999) // 10_000)
+
+
+@dataclass(frozen=True, slots=True)
+class FixedExposure:
+    """One window. Shared capacity already paid for is outside the incremental ceiling."""
+
+    provider_micros: int
+    incremental_hosting_micros: int
+    setup_micros: int
+
+    def __post_init__(self):
+        validate_micros(self.total)
+
+    @classmethod
+    def from_hosting_costs(
+        cls, *, provider_micros: int, setup_micros: int,
+        combined_max_micros: int, guaranteed_baseline_micros: int,
+    ) -> "FixedExposure":
+        """Subtract only costs guaranteed without the campaign for the identical period.
+
+        Shared grants, expected traffic and unused capacity are not guaranteed
+        baseline spend. Never use a saving to offset other pilot expenses.
+        """
+        incremental = max(
+            0, validate_micros(combined_max_micros) - validate_micros(guaranteed_baseline_micros)
+        )
+        return cls(provider_micros, incremental, setup_micros)
+
+    @property
+    def total(self) -> int:
+        return sum(validate_micros(v) for v in (
+            self.provider_micros, self.incremental_hosting_micros, self.setup_micros
+        ))
