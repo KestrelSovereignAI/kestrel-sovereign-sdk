@@ -15,11 +15,13 @@ from .protocol import (
     CONFIG_TRANSITION_APPLIED,
     CONFIG_TRANSITION_CAPABILITY,
     FEATURE_EVENT,
+    FRAME_TOO_LARGE_ERROR_CODE,
     HEALTH,
     HOST_INGRESS,
     HOST_INGRESS_CAPABILITY,
     INBOUND_PRODUCER_CAPABILITY,
     INITIALIZE,
+    MAX_FRAME_BYTES,
     PROTOCOL_VERSION,
     SHUTDOWN,
     TOOL_EXECUTION_CONTEXT,
@@ -31,6 +33,7 @@ from .protocol import (
     ConfigTransitionError,
     ConfigTransitionResult,
     ConfigTransitionUnsupportedError,
+    FrameTooLargeError,
     HostIngressCapabilities,
     HostIngressError,
     HostIngressPayload,
@@ -46,6 +49,7 @@ from .protocol import (
     ToolMetadata,
     decode_message,
     encode_message,
+    read_frame,
     validate_host_ingress_name,
     validate_host_ingress_payload,
 )
@@ -792,11 +796,13 @@ class IsolatedFeatureClient:
             self._pending.pop(request_id, None)
             self._raise_terminal_error()
         try:
-            self.writer.write(
-                encode_message(
-                    JsonRpcRequest(method=method, params=params or {}, id=request_id)
-                )
+            frame = encode_message(
+                JsonRpcRequest(method=method, params=params or {}, id=request_id)
             )
+            if len(frame) > MAX_FRAME_BYTES:
+                # Nothing is written, so the connection is unaffected.
+                raise FrameTooLargeError(request_id=request_id)
+            self.writer.write(frame)
             drain = getattr(self.writer, "drain", None)
             if drain is not None:
                 await drain()
@@ -810,12 +816,24 @@ class IsolatedFeatureClient:
             if self._pending.get(request_id) is future:
                 self._pending.pop(request_id, None)
 
+    def _fail_oversized_response(self, request_id: Any) -> None:
+        if request_id is None:
+            return
+        pending = self._pending.pop(request_id, None)
+        if pending is not None and not pending.done():
+            pending.set_exception(FrameTooLargeError(request_id=request_id))
+
     async def _read_loop(self) -> None:
         # Default terminal cause if the loop somehow exits without raising.
         raw_exc: BaseException = ConnectionError("isolated feature stream closed")
         try:
             while True:
-                line = await self.reader.readline()
+                try:
+                    line = await read_frame(self.reader)
+                except FrameTooLargeError as oversized:
+                    # The oversized frame was consumed; fail only its request.
+                    self._fail_oversized_response(oversized.request_id)
+                    continue
                 if not line:
                     raise EOFError("isolated feature stream closed")
                 message = decode_message(line)
@@ -825,7 +843,12 @@ class IsolatedFeatureClient:
                         continue
                     if message.error is not None:
                         if not pending.done():
-                            pending.set_exception(ProtocolError(message.error.message))
+                            error_type = (
+                                FrameTooLargeError
+                                if message.error.code == FRAME_TOO_LARGE_ERROR_CODE
+                                else ProtocolError
+                            )
+                            pending.set_exception(error_type(message.error.message))
                     elif not pending.done():
                         pending.set_result(message.result)
                 elif isinstance(message, JsonRpcNotification):
@@ -1254,6 +1277,9 @@ class SubprocessIsolatedFeatureClient:
                     *self.command,
                     stdin=asyncio.subprocess.PIPE,
                     stdout=asyncio.subprocess.PIPE,
+                    # Both ends read with the same explicit frame limit; the
+                    # asyncio default of 64 KiB is below a maximum payload.
+                    limit=MAX_FRAME_BYTES,
                     # Inherit the parent's stderr rather than PIPE: a service that logs
                     # to stderr would otherwise fill an unread pipe buffer and block,
                     # hanging the JSON-RPC protocol on stdout. Inheriting keeps the

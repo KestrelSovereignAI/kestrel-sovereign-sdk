@@ -21,11 +21,13 @@ from .protocol import (
     CONFIG_TRANSITION_CAPABILITY,
     CONFIG_TRANSITION_RESTART,
     FEATURE_EVENT,
+    FRAME_TOO_LARGE_ERROR_CODE,
     HEALTH,
     HOST_INGRESS,
     HOST_INGRESS_CAPABILITY,
     INBOUND_PRODUCER_CAPABILITY,
     INITIALIZE,
+    MAX_FRAME_BYTES,
     PROTOCOL_VERSION,
     SHUTDOWN,
     TOOL_EXECUTION_CONTEXT,
@@ -34,6 +36,7 @@ from .protocol import (
     TOOLS_LIST,
     ConfigTransitionCapabilities,
     ConfigTransitionResult,
+    FrameTooLargeError,
     HostIngressCapabilities,
     HostIngressPayload,
     JsonRpcError,
@@ -46,6 +49,7 @@ from .protocol import (
     ToolMetadata,
     decode_message,
     encode_message,
+    read_frame,
     validate_host_ingress_name,
     validate_host_ingress_payload,
 )
@@ -389,12 +393,31 @@ def _threaded_stdio_read_loop(
         loop_ref, completion_ref = request
         try:
             # Keep only weak refs while this potentially permanent read blocks.
-            line = stream.readline()
+            line = _read_bounded_line(stream)
         except BaseException as error:  # noqa: BLE001 -- surface stream failures
             _resolve_weak_reader_exception(loop_ref, completion_ref, error)
         else:
             _resolve_weak_reader_result(loop_ref, completion_ref, line)
         line = b""
+
+
+def _read_bounded_line(stream: BinaryIO) -> bytes:
+    """Read one line, never buffering more than ``MAX_FRAME_BYTES + 1`` bytes.
+
+    A longer line is consumed through its newline, so the next read starts on
+    the next frame, and reported as :class:`FrameTooLargeError`.
+    """
+
+    line = stream.readline(MAX_FRAME_BYTES + 1)
+    if len(line) <= MAX_FRAME_BYTES:
+        return line
+    error = FrameTooLargeError.from_frame_prefix(line)
+    oversized_tail = not line.endswith(b"\n")
+    line = b""
+    while oversized_tail:
+        chunk = stream.readline(MAX_FRAME_BYTES + 1)
+        oversized_tail = bool(chunk) and not chunk.endswith(b"\n")
+    raise error
 
 
 def _resolve_weak_reader_result(
@@ -742,7 +765,19 @@ class IsolatedFeatureService:
         self._writer = writer
         try:
             while not self._stopping:
-                line = await reader.readline()
+                try:
+                    line = await read_frame(reader)
+                except FrameTooLargeError as exc:
+                    # The oversized frame was consumed; fail only its request.
+                    await self._send(
+                        JsonRpcResponse(
+                            id=exc.request_id,
+                            error=JsonRpcError(
+                                code=FRAME_TOO_LARGE_ERROR_CODE, message=str(exc)
+                            ),
+                        )
+                    )
+                    continue
                 if not line:
                     break
                 try:
@@ -814,7 +849,7 @@ class IsolatedFeatureService:
                 reader = _ThreadedStdioReader(sys.stdin.buffer)
                 writer = _ThreadedStdioWriter(wire)
             else:
-                reader = asyncio.StreamReader()
+                reader = asyncio.StreamReader(limit=MAX_FRAME_BYTES)
                 loop = asyncio.get_running_loop()
                 protocol = asyncio.StreamReaderProtocol(reader)
                 await loop.connect_read_pipe(lambda: protocol, sys.stdin.buffer)
@@ -1007,6 +1042,23 @@ class IsolatedFeatureService:
             return "initialization failed"
         return str(error)
 
+    @staticmethod
+    def _encode_frame(message: JsonRpcResponse | JsonRpcNotification) -> bytes:
+        """Encode a frame, replacing an oversized response with its error."""
+
+        frame = encode_message(message)
+        if len(frame) <= MAX_FRAME_BYTES:
+            return frame
+        error = FrameTooLargeError()
+        if not isinstance(message, JsonRpcResponse):
+            raise error
+        return encode_message(
+            JsonRpcResponse(
+                id=message.id,
+                error=JsonRpcError(code=FRAME_TOO_LARGE_ERROR_CODE, message=str(error)),
+            )
+        )
+
     async def _send(self, message: JsonRpcResponse | JsonRpcNotification) -> None:
         # Serialize concurrent writes (handlers now run concurrently) so a
         # message's bytes + drain complete before another's begin — otherwise two
@@ -1015,7 +1067,7 @@ class IsolatedFeatureService:
             writer = self._writer
             if writer is None:
                 return
-            writer.write(encode_message(message))
+            writer.write(self._encode_frame(message))
             drain = getattr(writer, "drain", None)
             if drain is not None:
                 await drain()
