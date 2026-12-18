@@ -10,25 +10,25 @@ import pytest
 from packaging.requirements import Requirement
 
 from scripts.vendor_a2a import check_vendor, import_test_delta, import_vendor, relocate, relocate_test
-from tests.git_support import commit_fixture
+from tests.git_support import commit_fixture, fixture_git
 
 
 def test_import_uses_the_pinned_git_tree_and_refuses_overwrite(tmp_path):
     source = tmp_path / "upstream"
     source.mkdir()
-    subprocess.run(["git", "init", "--quiet", str(source)], check=True)
+    fixture_git(source, "init", "--quiet")
     sdk = source / "src" / "a2a"
     sdk.mkdir(parents=True)
     (sdk / "__init__.py").write_text('"""Upstream SDK."""\n')
     (sdk / "sample.py").write_text('from a2a.types import Task\n')
     (source / "LICENSE").write_text("Apache-2.0\n")
     (source / "pyproject.toml").write_text('[project]\nname = "a2a-sdk"\n')
-    subprocess.run(["git", "-C", str(source), "add", "."], check=True)
+    fixture_git(source, "add", ".")
     commit_fixture(source, "--quiet", "-m", "source")
-    revision = subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip()
+    revision = fixture_git(source, "rev-parse", "HEAD").stdout.strip()
     (sdk / "sample.py").write_text("raise RuntimeError('unreviewed working tree')\n")
     destination = tmp_path / "host"
-    subprocess.run(["git", "-C", str(source), "tag", "v9.9.9", revision], check=True)
+    fixture_git(source, "tag", "v9.9.9", revision)
     import_vendor(destination, source, revision, revision)
     assert check_vendor(destination) == []
     manifest = json.loads((destination / "kestrel_sdk" / "native_a2a" / "VENDORED.json").read_text())
@@ -37,9 +37,9 @@ def test_import_uses_the_pinned_git_tree_and_refuses_overwrite(tmp_path):
     with pytest.raises(FileExistsError, match="Refusing to overwrite"):
         import_vendor(destination, source, revision, revision)
     (sdk / "sample.py").write_text("from a2a.future_module import Task\n")
-    subprocess.run(["git", "-C", str(source), "add", "."], check=True)
+    fixture_git(source, "add", ".")
     commit_fixture(source, "--quiet", "-m", "unsupported module")
-    invalid = subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip()
+    invalid = fixture_git(source, "rev-parse", "HEAD").stdout.strip()
     refused = tmp_path / "refused"
     with pytest.raises(ValueError, match="Unrelocated SDK import"):
         import_vendor(refused, source, invalid, revision)
@@ -67,22 +67,22 @@ def test_relocated_test_witness_uses_the_sdk_test_namespace():
 def test_producer_test_delta_uses_exact_tree_and_only_required_package_support(tmp_path):
     source = tmp_path / "producer"
     source.mkdir()
-    subprocess.run(["git", "init", "--quiet", str(source)], check=True)
+    fixture_git(source, "init", "--quiet")
     tests = source / "tests"
     tests.mkdir()
     (tests / "__init__.py").write_text('"""Producer tests."""\n')
     (tests / "test_unrelated.py").write_text('def test_unrelated(): pass\n')
-    subprocess.run(["git", "-C", str(source), "add", "."], check=True)
+    fixture_git(source, "add", ".")
     commit_fixture(source, "--quiet", "-m", "prior producer")
-    base = subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip()
+    base = fixture_git(source, "rev-parse", "HEAD").stdout.strip()
     child = tests / "child"
     child.mkdir()
     (child / "__init__.py").write_text('"""Required package."""\n')
     (child / "test_original.py").write_text('from tests.source_witness import DescriptorSource\n')
     (tests / "source_witness.py").write_text('class DescriptorSource: pass\n')
-    subprocess.run(["git", "-C", str(source), "add", "."], check=True)
+    fixture_git(source, "add", ".")
     commit_fixture(source, "--quiet", "-m", "producer delta")
-    revision = subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip()
+    revision = fixture_git(source, "rev-parse", "HEAD").stdout.strip()
     (child / "test_original.py").write_text('raise RuntimeError("dirty test must not be imported")\n')
     root = tmp_path / "generated"
     import_test_delta(root, source, base, revision)
@@ -108,9 +108,9 @@ def test_producer_test_delta_uses_exact_tree_and_only_required_package_support(t
     with pytest.raises(ValueError, match="Retained tests need explicit disposition"):
         import_test_delta(rejected, source, base, revision, retain_tests_from=corpus)
     assert not rejected.exists()
-    subprocess.run(["git", "-C", str(source), "rm", "tests/test_unrelated.py"], check=True, capture_output=True)
+    fixture_git(source, "rm", "tests/test_unrelated.py")
     commit_fixture(source, "--quiet", "-m", "deletion requires explicit disposition")
-    deleted = subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip()
+    deleted = fixture_git(source, "rev-parse", "HEAD").stdout.strip()
     refused = tmp_path / "refused-test-delta"
     with pytest.raises(ValueError, match="explicit disposition: D tests/test_unrelated.py"):
         import_test_delta(refused, source, revision, deleted)
