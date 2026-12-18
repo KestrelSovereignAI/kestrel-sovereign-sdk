@@ -104,8 +104,16 @@ def test_fixed_hold_only_counts_incremental_hosting_once():
 
 
 def test_hosting_excludes_only_guaranteed_costs_without_creating_credit():
-    costs = dict(provider_micros=40, setup_micros=3, combined_max_micros=10)
-    assert FixedExposure.from_hosting_costs(**costs, guaranteed_baseline_micros=7).total == 46
-    assert FixedExposure.from_hosting_costs(**costs, guaranteed_baseline_micros=12).total == 43
+    costs = dict(provider_micros=40, setup_micros=3, combined_max_usd=Decimal("0.000010"))
+    assert FixedExposure.from_hosting_costs(**costs, guaranteed_baseline_usd=Decimal("0.000007")).total == 46
+    assert FixedExposure.from_hosting_costs(**costs, guaranteed_baseline_usd=Decimal("0.000012")).total == 43
     with pytest.raises(ValueError):
-        FixedExposure.from_hosting_costs(**costs, guaranteed_baseline_micros=True)
+        FixedExposure.from_hosting_costs(**costs, guaranteed_baseline_usd=True)
+
+    with localcontext() as ctx:
+        ctx.prec = 3
+        exposure = FixedExposure.from_hosting_costs(
+            provider_micros=0, setup_micros=0,
+            combined_max_usd=Decimal("50"), guaranteed_baseline_usd=Decimal("40.0000001"),
+        )
+        assert exposure.incremental_hosting_micros == 10_000_000

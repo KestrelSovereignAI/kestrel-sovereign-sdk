@@ -153,16 +153,22 @@ class FixedExposure:
     @classmethod
     def from_hosting_costs(
         cls, *, provider_micros: int, setup_micros: int,
-        combined_max_micros: int, guaranteed_baseline_micros: int,
+        combined_max_usd: Decimal, guaranteed_baseline_usd: Decimal,
     ) -> "FixedExposure":
         """Subtract only costs guaranteed without the campaign for the identical period.
 
         Shared grants, expected traffic and unused capacity are not guaranteed
         baseline spend. Never use a saving to offset other pilot expenses.
         """
-        incremental = max(
-            0, validate_micros(combined_max_micros) - validate_micros(guaranteed_baseline_micros)
-        )
+        combined = usd_micros(combined_max_usd)
+        # An offset is the reverse of a liability. Validate both inputs, but
+        # deduct only complete, guaranteed microdollars, even at low precision.
+        usd_micros(guaranteed_baseline_usd)
+        baseline = 0
+        if guaranteed_baseline_usd >= Decimal("0.000001"):
+            numerator, denominator = guaranteed_baseline_usd.as_integer_ratio()
+            baseline = numerator * 1_000_000 // denominator
+        incremental = max(0, combined - baseline)
         return cls(provider_micros, incremental, setup_micros)
 
     @property
