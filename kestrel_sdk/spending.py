@@ -115,9 +115,12 @@ class InferenceTariff:
     context for a batch. An estimate is not an upper bound.
     Rates must cover the highest applicable price across all enabled billing
     classes, including cache writes, reasoning, priority and long contexts.
-    Output covers every prompt, choice and candidate. Include separately billed
-    add-ons in request_micros. Hosts must enforce these bounds on the wire
-    and refuse routes with unknown charges or multiplicity.
+    Output covers every prompt, choice and candidate. The default contract is
+    one input charge, one output charge and one pooled fee, each rounded up
+    to a microdollar. For independently rounded token lines, supply their
+    maximum counts. Include all other charges in request_micros, including
+    add-ons, minimum fees and any coarser or separate rounding of fees.
+    Hosts must enforce these bounds on the wire and refuse unknown charges.
     """
 
     context_tokens: int
@@ -126,11 +129,15 @@ class InferenceTariff:
     max_output_rate: int
     surcharge_bps: int
     request_micros: int = 0
+    input_lines: int = 1
+    output_lines: int = 1
 
     def __post_init__(self):
         for value in (self.context_tokens, self.output_tokens, self.max_input_rate, self.max_output_rate):
             if not validate_micros(value):
                 raise ValueError("A paid inference tariff requires positive rates and limits")
+        if not validate_micros(self.input_lines) or not validate_micros(self.output_lines):
+            raise ValueError("Require positive upper bounds on billing lines")
         validate_micros(self.surcharge_bps)
         validate_micros(self.request_micros)
         self.ceiling()
@@ -140,9 +147,11 @@ class InferenceTariff:
         output = self.output_tokens if output_tokens is None else output_tokens
         if not validate_micros(output) or output > self.output_tokens:
             raise ValueError("Output is outside the approved range")
+        # sum(ceil(line)) <= ceil(sum(lines)) + count - 1 per token class.
         base = (
             (self.max_input_rate * self.context_tokens + 999_999) // 1_000_000
             + (self.max_output_rate * output + 999_999) // 1_000_000
+            + self.input_lines - 1 + self.output_lines - 1
             + self.request_micros
         )
         return validate_micros((base * (10_000 + self.surcharge_bps) + 9_999) // 10_000)

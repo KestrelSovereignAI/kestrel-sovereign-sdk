@@ -865,7 +865,9 @@ only costs already committed without the pilot. Model each provider attempt,
 including retries, with `InferenceTariff` and the sum of enforced input
 context maxima across all billable prompts, including repeated inputs. Enter the highest billable rates in USD millionths per
 million tokens, including cache writes, priority and reasoning. Bound output
-across every choice and reserve all additional fees. Reject any route whose
+across every choice. Set `input_lines` and `output_lines` to the maximum
+numbers of separately rounded input and output charges. Reserve all additional
+fees, minimums and rounding allowances in `request_micros`. Reject any route whose
 price, context or other charges cannot be constrained before dispatch.
 
 Only the host can authorize paid work. Use Sovereign Core's transactional

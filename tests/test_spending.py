@@ -123,11 +123,18 @@ def test_multiple_choices_and_cache_write_ceiling():
     # One shared input at the maximum write rate, nine billed completions.
     plan = InferenceTariff(
         context_tokens=128_000, output_tokens=9 * 16_000, max_input_rate=6_000_000,
-        max_output_rate=15_000_000, surcharge_bps=0,
+        max_output_rate=15_000_000, surcharge_bps=0, output_lines=9,
     )
-    assert plan.ceiling() == 2_928_000
+    assert plan.ceiling() == 2_928_008
 
 
 def test_batched_inference_reserves_each_billed_input_and_candidate():
-    plan = InferenceTariff(3 * 128_000, 3 * 2 * 1_000, 750_000, 4_500_000, 0)
-    assert plan.ceiling() == 315_000
+    plan = InferenceTariff(3 * 128_000, 3 * 2 * 1_000, 750_000, 4_500_000, 0, input_lines=3, output_lines=6)
+    assert plan.ceiling() == 315_007
+
+
+def test_independent_rounding_cannot_undercut_sum_of_lines():
+    plan = InferenceTariff(1, 202, 1, 4_500_000, 0, output_lines=2)
+    assert plan.ceiling() == 1 + 2 * 455
+    with pytest.raises(ValueError):
+        InferenceTariff(1, 1, 1, 1, 0, input_lines=0)
