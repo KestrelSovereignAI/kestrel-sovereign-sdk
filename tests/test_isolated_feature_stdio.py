@@ -143,7 +143,7 @@ class _BlockingReadStream:
         self.release = threading.Event()
         self.finished = threading.Event()
 
-    def readline(self) -> bytes:
+    def readline(self, size: int = -1) -> bytes:
         self.started.set()
         self.release.wait()
         self.finished.set()
@@ -356,7 +356,7 @@ class BlockingStream:
         self.started = threading.Event()
         self.release = threading.Event()
 
-    def readline(self):
+    def readline(self, size=-1):
         self.started.set()
         self.release.wait()
         return b"unreachable\n"
@@ -677,7 +677,7 @@ class BlockingStream:
         self.started = threading.Event()
         self.release = threading.Event()
 
-    def readline(self):
+    def readline(self, size=-1):
         self.started.set()
         self.release.wait()
         return b"unreachable\n"

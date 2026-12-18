@@ -15,11 +15,13 @@ from .protocol import (
     CONFIG_TRANSITION_APPLIED,
     CONFIG_TRANSITION_CAPABILITY,
     FEATURE_EVENT,
+    FRAME_TOO_LARGE_ERROR_CODE,
     HEALTH,
     HOST_INGRESS,
     HOST_INGRESS_CAPABILITY,
     INBOUND_PRODUCER_CAPABILITY,
     INITIALIZE,
+    MAX_FRAME_BYTES,
     PROTOCOL_VERSION,
     SHUTDOWN,
     TOOL_EXECUTION_CONTEXT,
@@ -31,6 +33,7 @@ from .protocol import (
     ConfigTransitionError,
     ConfigTransitionResult,
     ConfigTransitionUnsupportedError,
+    FrameTooLargeError,
     HostIngressCapabilities,
     HostIngressError,
     HostIngressPayload,
@@ -46,6 +49,7 @@ from .protocol import (
     ToolMetadata,
     decode_message,
     encode_message,
+    read_frame,
     validate_host_ingress_name,
     validate_host_ingress_payload,
 )
@@ -474,6 +478,14 @@ class IsolatedFeatureClient:
                 # outcome is unknown; it should stop and replace the child.
                 self._mark_restart_required()
                 raise
+            except FrameTooLargeError as exc:
+                # Unless the request was refused before it was written, the
+                # child may have applied the transition and only its reply was
+                # lost. The outcome is unknown, so fence the client as for a
+                # transport failure rather than treating it as a rejection.
+                if not exc.unsent:
+                    self._mark_restart_required()
+                raise ConfigTransitionError("config transition failed") from exc
             except ProtocolError as exc:
                 # The service intentionally gives config lifecycle failures a
                 # generic JSON-RPC error; retain that boundary at this typed API.
@@ -792,11 +804,16 @@ class IsolatedFeatureClient:
             self._pending.pop(request_id, None)
             self._raise_terminal_error()
         try:
-            self.writer.write(
-                encode_message(
-                    JsonRpcRequest(method=method, params=params or {}, id=request_id)
-                )
+            frame = encode_message(
+                JsonRpcRequest(method=method, params=params or {}, id=request_id)
             )
+            if len(frame) > MAX_FRAME_BYTES:
+                # Nothing is written, so the connection is unaffected.
+                del frame
+                raise FrameTooLargeError(request_id=request_id, unsent=True)
+            self.writer.write(frame)
+            # Do not keep a second copy of the request alive while waiting.
+            del frame
             drain = getattr(self.writer, "drain", None)
             if drain is not None:
                 await drain()
@@ -815,17 +832,36 @@ class IsolatedFeatureClient:
         raw_exc: BaseException = ConnectionError("isolated feature stream closed")
         try:
             while True:
-                line = await self.reader.readline()
+                # An oversized inbound frame raises here and ends the
+                # connection: the service never sends one, so it is a protocol
+                # violation, and the stream cannot be realigned.
+                line = await read_frame(self.reader)
                 if not line:
                     raise EOFError("isolated feature stream closed")
                 message = decode_message(line)
                 if isinstance(message, JsonRpcResponse):
+                    oversized = (
+                        message.error is not None
+                        and message.error.code == FRAME_TOO_LARGE_ERROR_CODE
+                    )
+                    if oversized and message.id is None:
+                        # A reply was lost and nothing says which request it
+                        # answered, so some caller would wait forever.
+                        raise ProtocolError(
+                            "a frame-size error could not be matched to a request"
+                        )
                     pending = self._pending.pop(message.id, None)
                     if pending is None:
                         continue
                     if message.error is not None:
                         if not pending.done():
-                            pending.set_exception(ProtocolError(message.error.message))
+                            pending.set_exception(
+                                FrameTooLargeError(
+                                    message.error.message, request_id=message.id
+                                )
+                                if oversized
+                                else ProtocolError(message.error.message)
+                            )
                     elif not pending.done():
                         pending.set_result(message.result)
                 elif isinstance(message, JsonRpcNotification):
@@ -1254,6 +1290,9 @@ class SubprocessIsolatedFeatureClient:
                     *self.command,
                     stdin=asyncio.subprocess.PIPE,
                     stdout=asyncio.subprocess.PIPE,
+                    # Both ends read with the same explicit frame limit; the
+                    # asyncio default of 64 KiB is below a maximum payload.
+                    limit=MAX_FRAME_BYTES,
                     # Inherit the parent's stderr rather than PIPE: a service that logs
                     # to stderr would otherwise fill an unread pipe buffer and block,
                     # hanging the JSON-RPC protocol on stdout. Inheriting keeps the
