@@ -417,6 +417,8 @@ def _read_bounded_line(stream: BinaryIO) -> bytes:
     while oversized_tail:
         chunk = stream.readline(MAX_FRAME_BYTES + 1)
         oversized_tail = bool(chunk) and not chunk.endswith(b"\n")
+        # The raised error's traceback keeps this frame's locals alive.
+        chunk = b""
     raise error
 
 
@@ -1052,9 +1054,21 @@ class IsolatedFeatureService:
         error = FrameTooLargeError()
         if not isinstance(message, JsonRpcResponse):
             raise error
-        return encode_message(
+        frame = b""
+        replacement = encode_message(
             JsonRpcResponse(
                 id=message.id,
+                error=JsonRpcError(code=FRAME_TOO_LARGE_ERROR_CODE, message=str(error)),
+            )
+        )
+        if len(replacement) <= MAX_FRAME_BYTES:
+            return replacement
+        # The request id alone leaves no room for the error. Send it without
+        # an id: the peer cannot match it to a request and must end the
+        # connection, which is still better than an over-limit frame.
+        return encode_message(
+            JsonRpcResponse(
+                id=None,
                 error=JsonRpcError(code=FRAME_TOO_LARGE_ERROR_CODE, message=str(error)),
             )
         )

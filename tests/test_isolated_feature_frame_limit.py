@@ -16,13 +16,17 @@ import sys
 import pytest
 
 from kestrel_sdk.isolated_feature import (
+    FRAME_TOO_LARGE_ERROR_CODE,
     HOST_INGRESS,
     MAX_FRAME_BYTES,
     MAX_HOST_INGRESS_NAME_BYTES,
     MAX_HOST_INGRESS_PAYLOAD_BYTES,
+    ConfigTransitionError,
+    ConfigTransitionResult,
     FrameTooLargeError,
     IsolatedFeatureClient,
     IsolatedFeatureService,
+    JsonRpcError,
     JsonRpcRequest,
     JsonRpcResponse,
     ProtocolError,
@@ -70,6 +74,16 @@ class _CapturingWriter:
 
     async def wait_closed(self) -> None:
         pass
+
+
+async def _wait_for_frames(writer: _CapturingWriter, count: int) -> None:
+    """Wait, with one overall deadline, until ``count`` frames were written."""
+
+    async def frames_written() -> None:
+        while len(writer.frames) < count:
+            await asyncio.sleep(0.01)
+
+    await asyncio.wait_for(frames_written(), timeout=5)
 
 
 def test_frame_limit_holds_a_maximum_host_ingress_request():
@@ -127,8 +141,7 @@ async def test_client_reader_skips_an_oversized_response_and_keeps_reading():
     try:
         first = asyncio.create_task(client.request("tools/call", {"n": 1}))
         second = asyncio.create_task(client.request("tools/call", {"n": 2}))
-        while len(writer.frames) < 2:
-            await asyncio.sleep(0)
+        await _wait_for_frames(writer, 2)
         first_id = decode_message(writer.frames[0]).id
         second_id = decode_message(writer.frames[1]).id
 
@@ -168,8 +181,7 @@ async def test_service_reader_answers_an_oversized_request_and_keeps_serving():
             )
         )
         reader.feed_data(encode_message(JsonRpcRequest(method="health", id=8)))
-        while len(writer.frames) < 2:
-            await asyncio.wait_for(asyncio.sleep(0.01), timeout=5)
+        await _wait_for_frames(writer, 2)
 
         oversized, health = (decode_message(frame) for frame in writer.frames)
         assert oversized.id == 7
@@ -202,3 +214,169 @@ async def test_windows_stdio_reader_bounds_and_skips_an_oversized_line():
         assert await asyncio.wait_for(reader.readline(), timeout=5) == b""
     finally:
         reader.close()
+
+
+@pytest.mark.asyncio
+async def test_default_limit_readers_still_accept_frames_up_to_the_wire_limit():
+    """The wire limit does not depend on the reader's own 64 KiB buffer limit."""
+    big = "w" * OVER_DEFAULT_LIMIT
+
+    reader = asyncio.StreamReader()  # asyncio's default limit
+    writer = _CapturingWriter()
+    client = IsolatedFeatureClient(reader, writer)
+    try:
+        call = asyncio.create_task(client.request("tools/call", {"n": 1}))
+        await _wait_for_frames(writer, 1)
+        request_id = decode_message(writer.frames[0]).id
+        reader.feed_data(encode_message(JsonRpcResponse(id=request_id, result=big)))
+        assert await asyncio.wait_for(call, timeout=5) == big
+    finally:
+        reader.feed_eof()
+        await client.close()
+
+    reader = asyncio.StreamReader()
+    writer = _CapturingWriter()
+    service = IsolatedFeatureService(name="frames", version="1.0.0")
+    serving = asyncio.create_task(service.serve(reader, writer))
+    try:
+        reader.feed_data(
+            encode_message(JsonRpcRequest(method="health", params={"t": big}, id=9))
+        )
+        await _wait_for_frames(writer, 1)
+        reply = decode_message(writer.frames[0])
+        assert reply.id == 9
+        assert reply.error is None
+    finally:
+        reader.feed_eof()
+        await asyncio.wait_for(serving, timeout=5)
+
+
+@pytest.mark.asyncio
+async def test_unattributable_oversized_reply_ends_the_connection_instead_of_hanging():
+    reader = asyncio.StreamReader(limit=MAX_FRAME_BYTES)
+    writer = _CapturingWriter()
+    client = IsolatedFeatureClient(reader, writer)
+    try:
+        call = asyncio.create_task(client.request("tools/call", {"n": 1}))
+        await _wait_for_frames(writer, 1)
+        # Valid JSON-RPC, but the id comes after the result, so it cannot be
+        # read from the start of an oversized frame.
+        reader.feed_data(
+            b'{"jsonrpc":"2.0","result":"' + b"z" * MAX_FRAME_BYTES + b'","id":1}\n'
+        )
+        with pytest.raises(ProtocolError) as raised:
+            await asyncio.wait_for(call, timeout=5)
+        assert not isinstance(raised.value, FrameTooLargeError)
+        assert client._closed_exc is not None
+    finally:
+        reader.feed_eof()
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_idless_frame_size_error_ends_the_connection_instead_of_hanging():
+    reader = asyncio.StreamReader(limit=MAX_FRAME_BYTES)
+    writer = _CapturingWriter()
+    client = IsolatedFeatureClient(reader, writer)
+    try:
+        call = asyncio.create_task(client.request("tools/call", {"n": 1}))
+        await _wait_for_frames(writer, 1)
+        reader.feed_data(
+            encode_message(
+                JsonRpcResponse(
+                    id=None,
+                    error=JsonRpcError(code=FRAME_TOO_LARGE_ERROR_CODE, message="big"),
+                )
+            )
+        )
+        with pytest.raises(ProtocolError) as raised:
+            await asyncio.wait_for(call, timeout=5)
+        assert not isinstance(raised.value, FrameTooLargeError)
+    finally:
+        reader.feed_eof()
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_remote_frame_size_error_keeps_the_request_id():
+    reader = asyncio.StreamReader(limit=MAX_FRAME_BYTES)
+    writer = _CapturingWriter()
+    client = IsolatedFeatureClient(reader, writer)
+    try:
+        call = asyncio.create_task(client.request("tools/call", {"n": 1}))
+        await _wait_for_frames(writer, 1)
+        request_id = decode_message(writer.frames[0]).id
+        reader.feed_data(
+            encode_message(
+                JsonRpcResponse(
+                    id=request_id,
+                    error=JsonRpcError(code=FRAME_TOO_LARGE_ERROR_CODE, message="big"),
+                )
+            )
+        )
+        with pytest.raises(FrameTooLargeError) as raised:
+            await asyncio.wait_for(call, timeout=5)
+        assert raised.value.request_id == request_id
+        assert raised.value.unsent is False
+        assert client._closed_exc is None
+    finally:
+        reader.feed_eof()
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_config_transition_whose_reply_was_too_large_fences_the_client():
+    """The child may have applied the transition; only its reply was lost."""
+    from .test_isolated_feature import memory_stdio_pair
+
+    host_reader, host_writer, service_reader, service_writer = memory_stdio_pair()
+    transition_started = asyncio.Event()
+    release_transition = asyncio.Event()
+
+    class BlockingService(IsolatedFeatureService):
+        def __init__(self) -> None:
+            super().__init__(name="blocking", version="1.0.0")
+            self.advertise_config_transition()
+
+        async def on_config_transition(self, next_config):
+            transition_started.set()
+            await release_transition.wait()
+            return ConfigTransitionResult.restart_required()
+
+    service = BlockingService()
+    service_task = asyncio.create_task(service.serve(service_reader, service_writer))
+    client = IsolatedFeatureClient(host_reader, host_writer)
+    try:
+        await client.initialize(config={"token": "old"})
+        transition = asyncio.create_task(
+            client.prepare_config_transition({"token": "next"})
+        )
+        await asyncio.wait_for(transition_started.wait(), timeout=5)
+        service_writer.write(
+            encode_message(
+                JsonRpcResponse(
+                    id=client._next_id,
+                    error=JsonRpcError(code=FRAME_TOO_LARGE_ERROR_CODE, message="big"),
+                )
+            )
+        )
+        with pytest.raises(ConfigTransitionError):
+            await asyncio.wait_for(transition, timeout=5)
+        assert client.replacement_required is True
+    finally:
+        release_transition.set()
+        service_reader.close()
+        await asyncio.gather(service_task, return_exceptions=True)
+        await client.close()
+
+
+def test_replacement_error_for_a_huge_request_id_stays_within_the_limit():
+    huge_id = "i" * (MAX_FRAME_BYTES - 40)
+    frame = IsolatedFeatureService._encode_frame(
+        JsonRpcResponse(id=huge_id, result="x" * 100)
+    )
+    assert len(frame) <= MAX_FRAME_BYTES
+    reply = decode_message(frame)
+    assert reply.id is None
+    assert reply.error is not None
+    assert reply.error.code == FRAME_TOO_LARGE_ERROR_CODE

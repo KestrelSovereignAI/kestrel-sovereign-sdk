@@ -478,6 +478,14 @@ class IsolatedFeatureClient:
                 # outcome is unknown; it should stop and replace the child.
                 self._mark_restart_required()
                 raise
+            except FrameTooLargeError as exc:
+                # Unless the request was refused before it was written, the
+                # child may have applied the transition and only its reply was
+                # lost. The outcome is unknown, so fence the client as for a
+                # transport failure rather than treating it as a rejection.
+                if not exc.unsent:
+                    self._mark_restart_required()
+                raise ConfigTransitionError("config transition failed") from exc
             except ProtocolError as exc:
                 # The service intentionally gives config lifecycle failures a
                 # generic JSON-RPC error; retain that boundary at this typed API.
@@ -801,8 +809,10 @@ class IsolatedFeatureClient:
             )
             if len(frame) > MAX_FRAME_BYTES:
                 # Nothing is written, so the connection is unaffected.
-                raise FrameTooLargeError(request_id=request_id)
+                raise FrameTooLargeError(request_id=request_id, unsent=True)
             self.writer.write(frame)
+            # Do not keep a second copy of the request alive while waiting.
+            del frame
             drain = getattr(self.writer, "drain", None)
             if drain is not None:
                 await drain()
@@ -818,7 +828,9 @@ class IsolatedFeatureClient:
 
     def _fail_oversized_response(self, request_id: Any) -> None:
         if request_id is None:
-            return
+            # A reply was lost and nothing says which request it answered, so
+            # some caller would wait forever. End the connection instead.
+            raise ProtocolError("an oversized frame could not be matched to a request")
         pending = self._pending.pop(request_id, None)
         if pending is not None and not pending.done():
             pending.set_exception(FrameTooLargeError(request_id=request_id))
@@ -838,17 +850,24 @@ class IsolatedFeatureClient:
                     raise EOFError("isolated feature stream closed")
                 message = decode_message(line)
                 if isinstance(message, JsonRpcResponse):
+                    oversized = (
+                        message.error is not None
+                        and message.error.code == FRAME_TOO_LARGE_ERROR_CODE
+                    )
+                    if oversized and message.id is None:
+                        self._fail_oversized_response(None)
                     pending = self._pending.pop(message.id, None)
                     if pending is None:
                         continue
                     if message.error is not None:
                         if not pending.done():
-                            error_type = (
-                                FrameTooLargeError
-                                if message.error.code == FRAME_TOO_LARGE_ERROR_CODE
-                                else ProtocolError
+                            pending.set_exception(
+                                FrameTooLargeError(
+                                    message.error.message, request_id=message.id
+                                )
+                                if oversized
+                                else ProtocolError(message.error.message)
                             )
-                            pending.set_exception(error_type(message.error.message))
                     elif not pending.done():
                         pending.set_result(message.result)
                 elif isinstance(message, JsonRpcNotification):

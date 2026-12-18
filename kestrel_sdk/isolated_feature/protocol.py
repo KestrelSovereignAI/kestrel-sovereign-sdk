@@ -78,8 +78,11 @@ class FrameTooLargeError(ProtocolError):
     """A JSON-RPC frame exceeded :data:`MAX_FRAME_BYTES`.
 
     Only the request the frame belongs to fails; the connection stays open.
-    ``request_id`` is that request's id when it could be read from the start
-    of the frame, else ``None``. The frame's content is never retained.
+    ``request_id`` is that request's id when it is known, else ``None``.
+    ``unsent`` is true only when the client refused the request before writing
+    any of it, so the peer never saw it. Otherwise the peer may already have
+    acted on the request, and only its reply was lost. The frame's content is
+    never retained.
     """
 
     def __init__(
@@ -87,9 +90,11 @@ class FrameTooLargeError(ProtocolError):
         message: str = "JSON-RPC frame exceeds the size limit",
         *,
         request_id: JsonRpcId = None,
+        unsent: bool = False,
     ) -> None:
         super().__init__(message)
         self.request_id = request_id
+        self.unsent = unsent
 
     @classmethod
     def from_frame_prefix(cls, prefix: bytes) -> FrameTooLargeError:
@@ -765,10 +770,13 @@ def decode_message(line: bytes | str) -> JsonRpcMessage:
 
 # ``encode_message`` writes requests and responses as {"jsonrpc":"2.0","id":...}
 # so the id of an oversized frame can be read from its first bytes without
-# buffering or decoding the rest. Other shapes simply yield no id.
+# buffering or decoding the rest. JSON whitespace around the tokens is
+# tolerated; any other shape yields no id, and the reader then cannot say which
+# request the frame answered.
 _FRAME_ID_PREFIX_BYTES = 256
 _FRAME_ID_PREFIX = re.compile(
-    rb'\{"jsonrpc":"2\.0","id":(-?[0-9]+|null|"(?:[^"\\]|\\.)*")[,}]'
+    rb'\{\s*"jsonrpc"\s*:\s*"2\.0"\s*,\s*"id"\s*:\s*'
+    rb'(-?[0-9]+|null|"(?:[^"\\]|\\.)*")\s*[,}]'
 )
 
 
@@ -788,8 +796,9 @@ async def read_frame(reader: Any) -> bytes:
     Returns ``b""`` at end of stream, like ``readline()``. A longer frame is
     consumed through its newline, so the stream stays aligned on the next
     frame, and reported as :class:`FrameTooLargeError` for the caller to fail
-    that one request. An ``asyncio.StreamReader`` should be created with
-    ``limit=MAX_FRAME_BYTES``; a reader without ``readuntil`` must bound its own
+    that one request. An ``asyncio.StreamReader`` is read in pieces when its
+    own buffer limit is smaller, so the wire limit does not depend on how the
+    reader was constructed. A reader without ``readuntil`` must bound its own
     reads, and its lines are still length-checked here.
     """
 
@@ -797,16 +806,30 @@ async def read_frame(reader: Any) -> bytes:
     if readuntil is None:
         line = await reader.readline()
     else:
-        try:
-            line = await readuntil(b"\n")
-        except asyncio.IncompleteReadError as eof:
-            line = eof.partial
-        except asyncio.LimitOverrunError as overrun:
-            head = await reader.readexactly(overrun.consumed)
-            error = FrameTooLargeError.from_frame_prefix(head)
-            head = b""
-            await _discard_rest_of_frame(reader)
-            raise error from None
+        pieces: list[bytes] = []
+        size = 0
+        while True:
+            try:
+                piece = await readuntil(b"\n")
+            except asyncio.IncompleteReadError as eof:
+                piece = eof.partial
+            except asyncio.LimitOverrunError as overrun:
+                # The reader's buffer limit was reached before the newline.
+                # Take what it holds and keep reading, up to the wire limit.
+                piece = await reader.readexactly(overrun.consumed)
+                pieces.append(piece)
+                size += len(piece)
+                if size > MAX_FRAME_BYTES:
+                    error = FrameTooLargeError.from_frame_prefix(pieces[0])
+                    pieces.clear()
+                    piece = b""
+                    await _discard_rest_of_frame(reader)
+                    raise error from None
+                continue
+            pieces.append(piece)
+            break
+        line = b"".join(pieces)
+        pieces.clear()
     if len(line) > MAX_FRAME_BYTES:
         error = FrameTooLargeError.from_frame_prefix(line)
         line = b""
