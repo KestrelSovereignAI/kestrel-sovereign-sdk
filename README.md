@@ -100,7 +100,11 @@ when constructed, and raises `MissingExtraError` naming its extra when the
 library is absent; importing `kestrel_sdk.objectstore` loads none of them.
 Keys and metadata are limited to forms all three providers store unchanged;
 the `ObjectStore` docstring gives the rules. S3 derives its ETag from the
-bytes, so a writer that relies on the version keeps its state in the bytes.
+bytes, so a writer that relies on the version keeps its state in the bytes,
+and storing earlier bytes again brings back their version. Each backend
+declares this as `versions_unique_per_write`: `True` on GCS and Azure, `False`
+on S3. Where it is `False`, a writer that must detect every intervening write
+makes each write's bytes unique, as the renewal counter above does.
 An injected S3 client must be configured with `signature_version="s3v4"`.
 Methods block; async callers run them with `asyncio.to_thread`.
 
