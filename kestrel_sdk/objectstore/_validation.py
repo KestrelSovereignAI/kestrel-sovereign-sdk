@@ -21,9 +21,10 @@ MAX_KEY_BYTES = 1024
 MAX_KEY_SEGMENTS = 254
 """Azure's limit on a blob name's ``/``-separated segments; GCS and S3 have none.
 
-Applied to every backend, so a key valid on one is valid on all. It is the
-limit of an Azure account without a hierarchical namespace; one with a
-hierarchical namespace allows 63, counting its account and container.
+Applied to every backend, so one key is valid on GCS, S3 and Azure alike. It
+is the limit of an Azure account without a hierarchical namespace. One with a
+hierarchical namespace allows 63, counting its account and container, which
+this rule does not cover.
 """
 
 MAX_METADATA_BYTES = 2048

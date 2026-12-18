@@ -76,14 +76,17 @@ conditional writes refuse by name with `ObjectAlreadyExistsError` and
 build on:
 
 ```python
+import secrets
+
 from kestrel_sdk.objectstore import VersionMismatchError
 from kestrel_sdk.objectstore.gcs import GCSObjectStore
 
 store = GCSObjectStore(bucket)  # None or "" raises BucketNotConfiguredError
-lease = store.save_if_absent("locks/prod", b"holder=a;renewal=0")
+held = secrets.token_hex(16)  # new for each acquisition: see S3 below
+lease = store.save_if_absent("locks/prod", f"holder=a;lease={held};renewal=0".encode())
 try:
     lease = store.write_if_version_matches(
-        "locks/prod", b"holder=a;renewal=1", expected_version=lease.version
+        "locks/prod", f"holder=a;lease={held};renewal=1".encode(), expected_version=lease.version
     )
 except VersionMismatchError:
     ...  # another writer changed the lock: stop
@@ -104,7 +107,9 @@ bytes, so a writer that relies on the version keeps its state in the bytes,
 and storing earlier bytes again brings back their version. Each backend
 declares this as `versions_unique_per_write`: `True` on GCS and Azure, `False`
 on S3. Where it is `False`, a writer that must detect every intervening write
-makes each write's bytes unique, as the renewal counter above does.
+never stores the same bytes at the key twice, deletes included: the random
+lease value above, chosen at each acquisition, with the renewal counter. A
+counter alone starts over when the lock is released and taken again.
 An injected S3 client must be configured with `signature_version="s3v4"`.
 Methods block; async callers run them with `asyncio.to_thread`.
 

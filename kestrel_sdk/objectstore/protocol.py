@@ -15,8 +15,9 @@ class ObjectStore(Protocol):
 
     Keys are 1 to 1024 UTF-8 bytes of at most 254 ``/``-separated segments:
     no leading ``/``, no trailing ``.``, no empty, ``.`` or ``..`` segment, and
-    no control character or backslash. (254 is Azure's segment limit; it
-    applies on every backend so a key valid on one is valid on all.) Metadata
+    no control character or backslash. (254 is the segment limit of an Azure
+    account without a hierarchical namespace; it applies on every backend.)
+    Metadata
     names match ``[a-z][a-z0-9_]*`` and values are non-empty printable ASCII;
     names and values total at most 2048 bytes. An ``expected_version`` names
     one version as a backend reported it: a wildcard ``*``, a ``,``-separated
@@ -66,8 +67,10 @@ class ObjectStore(Protocol):
     write made with that version succeeds over the writes in between (an ABA).
 
     False means the backend does not promise it. A caller that must detect
-    every intervening write on such a backend makes every write's bytes
-    unique, for example with a counter that each write increments.
+    every intervening write on such a backend never stores the same bytes at
+    the key twice, deletes included: for example a random value chosen each
+    time it creates the object, with a counter each later write increments.
+    A counter alone starts over when the object is deleted and created again.
     """
 
     def load(self, key: str) -> bytes:

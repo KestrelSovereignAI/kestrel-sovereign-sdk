@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import urllib.request
+import uuid
 from datetime import timedelta
 from urllib.parse import unquote, urlsplit
 
@@ -226,8 +227,42 @@ def test_read_modify_write_across_a_write_that_restores_the_observed_bytes(targe
         assert store.stat("counter") == written
 
 
+def test_a_conditional_write_across_a_delete_and_create_of_the_same_bytes(target: StoreTarget) -> None:
+    """A stalled lock holder's renewal after the lock was released and taken with the same bytes.
+
+    Refused where versions are unique per write. Where they are not (S3), the
+    new holder's bytes bring back the stalled holder's version and both hold
+    the lock: why a counter alone does not make bytes unique.
+    """
+    store = target.store
+    stalled = store.save_if_absent("locks/prod", b"holder=a;renewal=0")
+    store.delete("locks/prod")
+    taken = store.save_if_absent("locks/prod", b"holder=a;renewal=0")
+
+    if type(store).versions_unique_per_write:
+        with pytest.raises(VersionMismatchError):
+            store.write_if_version_matches("locks/prod", b"holder=a;renewal=1", expected_version=stalled.version)
+        assert store.stat("locks/prod") == taken
+    else:
+        assert taken.version == stalled.version
+        store.write_if_version_matches("locks/prod", b"holder=a;renewal=1", expected_version=stalled.version)
+        assert store.load("locks/prod") == b"holder=a;renewal=1"
+
+
+def test_bytes_never_repeated_at_the_key_make_every_backend_refuse_after_a_delete(target: StoreTarget) -> None:
+    """The remedy ``versions_unique_per_write`` names: a random value per creation, then a counter."""
+    store = target.store
+    stalled = store.save_if_absent("locks/prod", f"lease={uuid.uuid4()};renewal=0".encode())
+    store.delete("locks/prod")
+    taken = store.save_if_absent("locks/prod", f"lease={uuid.uuid4()};renewal=0".encode())
+
+    with pytest.raises(VersionMismatchError):
+        store.write_if_version_matches("locks/prod", b"lease=stalled;renewal=1", expected_version=stalled.version)
+    assert store.stat("locks/prod") == taken
+
+
 def test_bytes_unique_per_write_make_every_backend_refuse_that_sequence(target: StoreTarget) -> None:
-    """The remedy ``versions_unique_per_write`` names: a counter each write increments."""
+    """Without a delete in between, a counter each write increments is enough."""
     store = target.store
     store.save("counter", b"write=1 value=1")
 

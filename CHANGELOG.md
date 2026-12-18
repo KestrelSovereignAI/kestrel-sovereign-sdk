@@ -12,10 +12,13 @@ All notable changes to this project are documented in this file.
   promise it (S3, whose ETag is derived from the bytes). Where it is `False`,
   a write that stores earlier bytes again brings back their version, so a
   conditional write made with that version succeeds over the writes in
-  between; a caller that must detect every intervening write makes each
-  write's bytes unique, for example with a counter. The protocol's
-  read-modify-write guarantee is narrowed to say so. An implementation of
-  `ObjectStore` must now declare it.
+  between. A caller that must detect every intervening write never stores
+  the same bytes at the key twice, deletes included: for example a random
+  value chosen at each creation, with a counter each later write increments.
+  The protocol's read-modify-write guarantee is narrowed to say so. An
+  implementation of `ObjectStore` must now declare it, and because the
+  protocol now has a data member, `issubclass(cls, ObjectStore)` raises
+  `TypeError`; use `isinstance` on an instance.
 
 ### Changed
 
