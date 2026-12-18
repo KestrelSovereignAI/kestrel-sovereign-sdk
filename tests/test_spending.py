@@ -126,3 +126,8 @@ def test_multiple_choices_and_cache_write_ceiling():
         max_output_rate=15_000_000, surcharge_bps=0,
     )
     assert plan.ceiling() == 2_928_000
+
+
+def test_batched_inference_reserves_each_billed_input_and_candidate():
+    plan = InferenceTariff(3 * 128_000, 3 * 2 * 1_000, 750_000, 4_500_000, 0)
+    assert plan.ceiling() == 315_000

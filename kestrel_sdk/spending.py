@@ -109,11 +109,13 @@ class BudgetSnapshot:
 class InferenceTariff:
     """Prepaid exposure for ONE physical request. Rates are USD micros per million tokens.
 
-    Input must cover the provider's enforced context limit, including hidden
-    framing, history and tools. A token-count estimate is not an upper bound.
+    context_tokens bounds ALL input billed for the physical request, including
+    hidden framing, history and tools. Sum the enforced context maxima for
+    every independently billed prompt or repeated input. Do not use a single
+    context for a batch. An estimate is not an upper bound.
     Rates must cover the highest applicable price across all enabled billing
     classes, including cache writes, reasoning, priority and long contexts.
-    Output is the aggregate across all choices. Include separately billed
+    Output covers every prompt, choice and candidate. Include separately billed
     add-ons in request_micros. Hosts must enforce these bounds on the wire
     and refuse routes with unknown charges or multiplicity.
     """
