@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from datetime import timedelta
-from typing import Protocol, runtime_checkable
+from typing import ClassVar, Protocol, runtime_checkable
 
 from .models import ObjectStat
 
@@ -13,12 +13,15 @@ from .models import ObjectStat
 class ObjectStore(Protocol):
     """Bytes addressed by key in one bucket (an Azure container).
 
-    Keys are 1 to 1024 UTF-8 bytes of ``/``-separated segments: no leading
-    ``/``, no trailing ``.``, no empty, ``.`` or ``..`` segment, and no control
-    character or backslash. Metadata names match ``[a-z][a-z0-9_]*`` and values
-    are non-empty printable ASCII; names and values total at most 2048 bytes.
-    Invalid arguments raise ``TypeError`` or ``ValueError`` before any provider
-    call.
+    Keys are 1 to 1024 UTF-8 bytes of at most 254 ``/``-separated segments:
+    no leading ``/``, no trailing ``.``, no empty, ``.`` or ``..`` segment, and
+    no control character or backslash. (254 is Azure's segment limit; it
+    applies on every backend so a key valid on one is valid on all.) Metadata
+    names match ``[a-z][a-z0-9_]*`` and values are non-empty printable ASCII;
+    names and values total at most 2048 bytes. An ``expected_version`` names
+    one version as a backend reported it: a wildcard ``*``, a ``,``-separated
+    list or a weak ``W/`` tag is refused. Invalid arguments raise
+    ``TypeError`` or ``ValueError`` before any provider call.
 
     Every write replaces the object's bytes, content type and metadata
     together; nothing is merged. ``content_type`` defaults to
@@ -33,8 +36,12 @@ class ObjectStore(Protocol):
     attempt may have stored this call's bytes; re-read when it matters.
 
     To update from current content, call ``stat``, then ``load``, then
-    ``write_if_version_matches`` with the stat's version. Any write after the
-    ``stat`` that changes the bytes makes the conditional write refuse.
+    ``write_if_version_matches`` with the stat's version. Where
+    ``versions_unique_per_write`` is true, any write after the ``stat`` makes
+    the conditional write refuse. Where it is false (S3), a write after the
+    ``stat`` that changes the bytes makes it refuse only while the bytes stay
+    changed: a later write that restores the bytes the ``stat`` saw restores
+    its version, and the conditional write succeeds over both writes.
 
     Only the named errors in ``kestrel_sdk.objectstore.errors`` are contract
     outcomes. Other provider failures (authentication, network, throttling, a
@@ -46,6 +53,21 @@ class ObjectStore(Protocol):
 
     Methods block. Async callers run them in a worker thread, for example with
     ``asyncio.to_thread``.
+    """
+
+    versions_unique_per_write: ClassVar[bool]
+    """Whether every write gives the object a version no earlier write to its key had.
+
+    True on GCS, where each write makes a new generation, and on Azure, where
+    each write makes a new ETag: a conditional write then refuses after any
+    intervening write, even one that stored earlier bytes again. False on S3,
+    whose version is the ETag, derived from the bytes for most objects: bytes
+    the object held before bring back the version they had, so a conditional
+    write made with that version succeeds over the writes in between (an ABA).
+
+    False means the backend does not promise it. A caller that must detect
+    every intervening write on such a backend makes every write's bytes
+    unique, for example with a counter that each write increments.
     """
 
     def load(self, key: str) -> bytes:
@@ -117,7 +139,9 @@ class ObjectStore(Protocol):
 
         ``expires_in`` is whole seconds from 1 second to 7 days. The URL
         carries a credential: treat it as a secret. Signing does not check
-        that the object exists.
+        that the object exists. Azure, signing with a token credential, ends
+        a URL at most 7 days less 15 minutes after signing, to tolerate a
+        client clock ahead of Azure's.
         """
         ...
 

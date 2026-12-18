@@ -6,6 +6,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from datetime import timedelta
+from typing import ClassVar
 
 from ._validation import (
     require_content_type,
@@ -41,7 +42,12 @@ class ObjectStoreBase(ABC):
     with valid keys only. A primitive maps the provider's answer for a
     contract condition to the named error and lets every other provider
     failure propagate unchanged.
+
+    Each backend declares ``versions_unique_per_write`` itself; there is no
+    default.
     """
+
+    versions_unique_per_write: ClassVar[bool]
 
     def load(self, key: str) -> bytes:
         return self._load(require_key(key))

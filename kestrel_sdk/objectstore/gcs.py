@@ -12,7 +12,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import timedelta
 from types import ModuleType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 
 from ._base import ObjectStoreBase, WriteRequest
 from ._validation import require_bucket
@@ -56,6 +56,9 @@ class GCSObjectStore(ObjectStoreBase):
     credentials, which must be able to sign (a service account key, or
     impersonated credentials that sign through IAM).
     """
+
+    versions_unique_per_write: ClassVar[bool] = True
+    """Every write, even of the same bytes, makes a new generation."""
 
     def __init__(self, bucket: str | None, *, client: Client | None = None) -> None:
         self._bucket_name = require_bucket(bucket, backend=_BACKEND)

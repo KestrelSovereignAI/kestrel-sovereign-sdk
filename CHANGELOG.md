@@ -2,6 +2,40 @@
 
 All notable changes to this project are documented in this file.
 
+## Unreleased
+
+### Added
+
+- `ObjectStore.versions_unique_per_write`, a class-level `bool` each backend
+  declares (sdk#145): `True` when every write gives the object a version no
+  earlier write to its key had (GCS, Azure), `False` when the backend does not
+  promise it (S3, whose ETag is derived from the bytes). Where it is `False`,
+  a write that stores earlier bytes again brings back their version, so a
+  conditional write made with that version succeeds over the writes in
+  between; a caller that must detect every intervening write makes each
+  write's bytes unique, for example with a counter. The protocol's
+  read-modify-write guarantee is narrowed to say so. An implementation of
+  `ObjectStore` must now declare it.
+
+### Changed
+
+- `write_if_version_matches` refuses, with `ValueError` before any provider
+  call and on every backend, an `expected_version` that is not one opaque
+  version: a wildcard `*`, a `,`-separated list, a weak `W/` tag, inner
+  double quotes, whitespace, control or non-ASCII characters. Azure sent such
+  a value as `If-Match` unchanged, where `*` matched any existing blob.
+- Keys have at most 254 `/`-separated segments, Azure's limit, on every
+  backend, and a longer key is refused with `ValueError` before any provider
+  call.
+
+### Fixed
+
+- Azure presigned URLs signed with a token credential request a user
+  delegation key that starts 15 minutes before signing and lasts at most
+  7 days from then, so a client clock up to 15 minutes ahead of Azure's no
+  longer gets a 7-day request refused or a URL that is not yet valid. At the
+  7-day maximum such a URL expires 15 minutes early.
+
 ## 0.58.0 (2026-12-16)
 
 ### Added

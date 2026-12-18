@@ -197,6 +197,51 @@ def test_read_modify_write_refuses_after_an_intervening_write(target: StoreTarge
         store.write_if_version_matches("counter", str(value + 1).encode(), expected_version=observed.version)
 
 
+def test_read_modify_write_across_a_write_that_restores_the_observed_bytes(target: StoreTarget) -> None:
+    """sdk#145's sequence: two writes land between the stat and the conditional write.
+
+    Refused where versions are unique per write. Where they are not (S3), the
+    second write restores the version the stat saw and the update succeeds:
+    the narrowed guarantee ``versions_unique_per_write`` declares.
+    """
+    store = target.store
+    unique = type(store).versions_unique_per_write
+    assert type(unique) is bool
+    store.save("counter", b"1")
+
+    observed = store.stat("counter")  # 1. The caller's stat sees the version of "1".
+    store.save("counter", b"2")  # 2. B writes "2".
+    value = int(store.load("counter"))  # 3. The caller's load returns "2".
+    store.save("counter", b"1")  # 4. C writes "1".
+    update = str(value + 1).encode()
+
+    if unique:
+        with pytest.raises(VersionMismatchError):  # 5. The conditional write refuses.
+            store.write_if_version_matches("counter", update, expected_version=observed.version)
+        assert store.load("counter") == b"1"
+    else:
+        # 5. The update computed from B's "2" silently replaces C's "1".
+        written = store.write_if_version_matches("counter", update, expected_version=observed.version)
+        assert store.load("counter") == b"3"
+        assert store.stat("counter") == written
+
+
+def test_bytes_unique_per_write_make_every_backend_refuse_that_sequence(target: StoreTarget) -> None:
+    """The remedy ``versions_unique_per_write`` names: a counter each write increments."""
+    store = target.store
+    store.save("counter", b"write=1 value=1")
+
+    observed = store.stat("counter")
+    store.save("counter", b"write=2 value=2")
+    value = store.load("counter")
+    store.save("counter", b"write=3 value=1")
+
+    with pytest.raises(VersionMismatchError):
+        store.write_if_version_matches("counter", b"write=4 value=3", expected_version=observed.version)
+    assert value == b"write=2 value=2"
+    assert store.load("counter") == b"write=3 value=1"
+
+
 # --- delete -------------------------------------------------------------------------
 
 
@@ -339,6 +384,7 @@ def test_durable_url_is_stable_and_credential_free(target: StoreTarget, key: str
         "lone\ud800surrogate",
         "x" * 1025,
         "é" * 513,
+        "/".join(["s"] * 255),
     ],
 )
 def test_every_operation_refuses_invalid_keys(target: StoreTarget, key: str) -> None:
@@ -368,6 +414,15 @@ def test_keys_at_the_size_limit_are_accepted(target: StoreTarget) -> None:
     target.store.save(key, b"limit")
 
     assert target.store.load(key) == b"limit"
+
+
+def test_keys_at_the_segment_limit_are_accepted(target: StoreTarget) -> None:
+    key = "/".join(["s"] * 254)
+
+    saved = target.store.save(key, b"deep")
+
+    assert target.store.load(key) == b"deep"
+    assert target.store.stat(key) == saved
 
 
 @pytest.mark.parametrize("key", [None, 7, b"bytes"])
@@ -429,3 +484,40 @@ def test_write_if_version_matches_refuses_malformed_versions(target: StoreTarget
     with pytest.raises((TypeError, ValueError)):
         target.store.write_if_version_matches("key", b"y", expected_version=version)  # type: ignore[arg-type]
     assert target.store.load("key") == b"x"
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "*",
+        "{v},{v}",
+        '{v}, "0x0"',
+        '"0x0", {v}',
+        "W/{v}",
+        " {v}",
+        "{v} ",
+        "{v}\t",
+        "{v}\r\nX-Injected: 1",
+        '""',
+        '"',
+        '"a"b"',
+        "١٢",
+    ],
+)
+def test_write_if_version_matches_refuses_anything_but_one_opaque_version(
+    target: StoreTarget, template: str
+) -> None:
+    """A wildcard, a list or a weak tag would match versions other than the one named.
+
+    Built around the stored version, so a backend that sent it as a condition
+    would match the stored object and overwrite it.
+    """
+    store = target.store
+    current = store.save("key", b"x")
+    version = template.format(v=current.version)
+
+    with pytest.raises(ValueError, match="expected_version"):
+        store.write_if_version_matches("key", b"y", expected_version=version)
+
+    assert store.load("key") == b"x"
+    assert store.stat("key") == current

@@ -11,11 +11,11 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from types import ModuleType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 from urllib.parse import urlsplit, urlunsplit
 
 from ._base import ObjectStoreBase, WriteRequest
-from ._validation import require_bucket
+from ._validation import MAX_PRESIGNED_LIFETIME, require_bucket
 from .errors import (
     MissingExtraError,
     ObjectAlreadyExistsError,
@@ -33,6 +33,14 @@ _BACKEND = "AzureBlobObjectStore"
 _BLOB_NOT_FOUND = "BlobNotFound"
 _BLOB_ALREADY_EXISTS = "BlobAlreadyExists"
 _CONDITION_NOT_MET = "ConditionNotMet"
+
+_CLOCK_SKEW_MARGIN = timedelta(minutes=15)
+"""How far this client's clock may run ahead of Azure's when signing with a token.
+
+Azure checks a user delegation key's start and expiry against its own clock,
+and refuses an expiry more than 7 days after it. The margin is Azure's own
+advice for back-dating a SAS start time.
+"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,7 +72,14 @@ class AzureBlobObjectStore(ObjectStoreBase):
     ``presigned_url`` a shared-key client signs a service SAS, and a token
     credential (for example a managed identity) signs a user delegation SAS,
     which requests a user delegation key from the service on each call.
+    That key starts 15 minutes before signing, so a client clock up to 15
+    minutes ahead of Azure's still signs a URL that works at once, and it
+    lasts at most 7 days from that start: a URL asked for longer than 7 days
+    less 15 minutes expires that early.
     """
+
+    versions_unique_per_write: ClassVar[bool] = True
+    """Every write, even of the same bytes, makes a new ETag."""
 
     def __init__(self, container: str | None, *, service_client: BlobServiceClient) -> None:
         self._container_name = require_bucket(container, backend=_BACKEND, noun="container")
@@ -137,9 +152,11 @@ class AzureBlobObjectStore(ObjectStoreBase):
         signing: dict[str, object]
         credential = self._service.credential
         if isinstance(credential, self._library.credentials.TokenCredential):
+            start = now - _CLOCK_SKEW_MARGIN
+            expiry = min(expiry, start + MAX_PRESIGNED_LIFETIME)
             signing = {
                 "user_delegation_key": self._service.get_user_delegation_key(
-                    key_start_time=now, key_expiry_time=expiry
+                    key_start_time=start, key_expiry_time=expiry
                 )
             }
         elif getattr(credential, "account_key", None):
