@@ -1,9 +1,10 @@
 """Amazon S3 backend for the ObjectStore contract (extra ``[s3]``).
 
 The version is the object's ETag. S3 derives a single-part upload's ETag from
-its bytes, so rewriting identical bytes keeps the version. Conditional writes
-use ``If-None-Match: *`` for ``save_if_absent`` and ``If-Match`` with the
-expected ETag for ``write_if_version_matches``. S3 answers a missing bucket on
+its bytes, so rewriting identical bytes keeps the version and storing earlier
+bytes again brings back their version. Conditional writes use
+``If-None-Match: *`` for ``save_if_absent`` and ``If-Match`` with the expected
+ETag for ``write_if_version_matches``. S3 answers a missing bucket on
 ``head``/``stat`` the same way as a missing object.
 """
 
@@ -12,7 +13,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from dataclasses import dataclass
 from types import ModuleType
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar
 from urllib.parse import parse_qs, quote, urlsplit
 
 from ._base import ObjectStoreBase, WriteRequest
@@ -74,6 +75,13 @@ class S3ObjectStore(ObjectStoreBase):
     deprecated Signature Version 2, which newer buckets reject, and
     ``presigned_url`` refuses to return such a URL. ``durable_url`` is the
     path-style URL on the client's endpoint.
+    """
+
+    versions_unique_per_write: ClassVar[bool] = False
+    """The ETag is derived from the bytes, so storing earlier bytes again restores their version.
+
+    ``PutObject``'s ``If-Match`` compares only ETags, so bucket versioning's
+    per-write ``VersionId`` cannot be the condition.
     """
 
     def __init__(self, bucket: str | None, *, client: BaseClient | None = None) -> None:

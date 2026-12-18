@@ -14,6 +14,7 @@ from kestrel_sdk.objectstore import (
     ObjectAlreadyExistsError,
     ObjectNotFoundError,
     ObjectStat,
+    ObjectStore,
     ObjectStoreError,
     VersionMismatchError,
 )
@@ -105,3 +106,19 @@ def test_errors_carry_their_facts() -> None:
     assert str(missing_extra) == "S3ObjectStore needs the [s3] extra, which installs boto3; module 'botocore' was not found"
     assert str(bucket) == "AzureBlobObjectStore has no container configured; no backend defaults to a named container"
     assert bucket.backend == "AzureBlobObjectStore"
+
+
+def test_an_object_store_declares_whether_its_versions_are_unique_per_write() -> None:
+    """The declaration is part of the protocol: a caller checks it rather than infer it."""
+    methods = {
+        name: lambda *args, **kwargs: None
+        for name in (
+            "load", "load_if_exists", "save", "save_if_absent", "write_if_version_matches", "delete",
+            "delete_prefix", "presigned_url", "durable_url", "head", "stat",
+        )
+    }
+    undeclared = type("Undeclared", (), methods)
+    declared = type("Declared", (), {**methods, "versions_unique_per_write": False})
+
+    assert not isinstance(undeclared(), ObjectStore)
+    assert isinstance(declared(), ObjectStore)

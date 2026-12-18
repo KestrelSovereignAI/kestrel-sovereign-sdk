@@ -18,6 +18,15 @@ from .errors import BucketNotConfiguredError
 MAX_KEY_BYTES = 1024
 """GCS and S3 limit object names to 1024 UTF-8 bytes; Azure to 1024 characters."""
 
+MAX_KEY_SEGMENTS = 254
+"""Azure's limit on a blob name's ``/``-separated segments; GCS and S3 have none.
+
+Applied to every backend, so one key is valid on GCS, S3 and Azure alike. It
+is the limit of an Azure account without a hierarchical namespace. One with a
+hierarchical namespace allows 63, counting its account and container, which
+this rule does not cover.
+"""
+
 MAX_METADATA_BYTES = 2048
 """S3's limit on user metadata, the smallest of the three providers."""
 
@@ -28,6 +37,9 @@ DEFAULT_CONTENT_TYPE = "application/octet-stream"
 
 _METADATA_NAME = re.compile(r"[a-z][a-z0-9_]*")
 """Lower case so S3's lower-casing is lossless; no hyphen, which Azure refuses."""
+
+_NOT_IN_A_VERSION_TAG = frozenset('*,"')
+"""An HTTP condition's wildcard, list separator and tag delimiter."""
 
 
 def require_bucket(value: object, *, backend: str, noun: str = "bucket") -> str:
@@ -44,12 +56,14 @@ def require_bucket(value: object, *, backend: str, noun: str = "bucket") -> str:
 def require_key(value: object) -> str:
     """Return ``value`` if it is a valid object key.
 
-    A key is 1 to 1024 UTF-8 bytes of ``/``-separated segments. It does not
-    start with ``/`` or end with ``.``; no segment is empty, ``.`` or ``..``;
-    and it contains no control character or backslash.
+    A key is 1 to 1024 UTF-8 bytes of at most 254 ``/``-separated segments.
+    It does not start with ``/`` or end with ``.``; no segment is empty, ``.``
+    or ``..``; and it contains no control character or backslash.
     """
     key = _require_name(value, "key")
     segments = key.split("/")
+    if len(segments) > MAX_KEY_SEGMENTS:
+        raise ValueError(f"key must have at most {MAX_KEY_SEGMENTS} '/'-separated segments")
     if any(segment in ("", ".", "..") for segment in segments):
         raise ValueError("key segments must not be empty, '.' or '..'")
     if key.endswith("."):
@@ -77,10 +91,30 @@ def require_data(value: object) -> bytes:
 
 
 def require_version(value: object) -> str:
+    """Return ``value`` if it names exactly one version, as a backend reports it.
+
+    Backends send the version to the provider as a precondition (Azure and S3
+    as ``If-Match``, unchanged), where ``*`` matches any version, a
+    ``,``-separated list matches each of its members and a ``W/`` tag is weak.
+    A version is therefore one opaque tag: visible ASCII, optionally enclosed
+    in one pair of double quotes, with no ``*``, ``,`` or other double quote,
+    and no ``W/`` prefix. The versions GCS, Azure and S3 report have this form.
+    """
     if not isinstance(value, str):
         raise TypeError("expected_version must be a str")
     if not value:
         raise ValueError("expected_version must not be empty")
+    tag = value[1:-1] if len(value) > 1 and value[0] == value[-1] == '"' else value
+    if (
+        not tag
+        or value.startswith("W/")
+        or any(not "!" <= char <= "~" or char in _NOT_IN_A_VERSION_TAG for char in tag)
+    ):
+        raise ValueError(
+            f"expected_version {value!r} must be one version as a backend reported it, not a "
+            "wildcard, list or weak tag: visible ASCII with no '*', ',' or inner '\"', "
+            "and no 'W/' prefix"
+        )
     return value
 
 

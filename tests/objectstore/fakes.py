@@ -15,7 +15,7 @@ import io
 import itertools
 import os
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from functools import cache
 from types import SimpleNamespace
 from typing import Any
@@ -24,6 +24,7 @@ from urllib.parse import quote
 import boto3
 from azure.core import MatchConditions
 from azure.core.exceptions import (
+    HttpResponseError,
     ResourceExistsError,
     ResourceModifiedError,
     ResourceNotFoundError,
@@ -176,15 +177,27 @@ def _azure_error(error_type: type[Exception], code: Any, message: str) -> Except
 
 
 class FakeAzure:
-    """Azure blob containers in memory; every write gets a new ETag."""
+    """Azure blob containers in memory; every write gets a new ETag.
+
+    ``If-Match`` is matched as Azure matches it: ``*`` matches any blob and a
+    ``,``-separated list matches each member. ``server_clock_behind`` sets
+    how far the service's clock runs behind this process's; a user
+    delegation key is checked against the service's clock.
+    """
 
     ACCOUNT = "fakeaccount"
     ACCOUNT_KEY = base64.b64encode(b"fake-azure-account-key-material!").decode()
+    DELEGATION_KEY_WINDOW = timedelta(days=7)
+    """Azure refuses a delegation key's start or expiry more than 7 days from its own now."""
 
-    def __init__(self, *container_names: str) -> None:
+    def __init__(self, *container_names: str, server_clock_behind: timedelta = timedelta(0)) -> None:
         self.containers: dict[str, dict[str, StoredObject]] = {name: {} for name in container_names}
         self.delegation_key_requests: list[tuple[datetime, datetime]] = []
+        self.server_clock_behind = server_clock_behind
         self._etags = itertools.count(1)
+
+    def server_now(self) -> datetime:
+        return datetime.now(timezone.utc) - self.server_clock_behind
 
     def service_client(self, credential: Any = None, *, url_query: str = "") -> FakeBlobServiceClient:
         if credential is None and not url_query:
@@ -208,6 +221,11 @@ class FakeBlobServiceClient:
 
     def get_user_delegation_key(self, key_start_time: datetime, key_expiry_time: datetime) -> UserDelegationKey:
         self.fake.delegation_key_requests.append((key_start_time, key_expiry_time))
+        now, window = self.fake.server_now(), FakeAzure.DELEGATION_KEY_WINDOW
+        if not all(abs(moment - now) <= window for moment in (key_start_time, key_expiry_time)):
+            error = HttpResponseError(message="key start or expiry is not within seven days of the current time")
+            error.status_code = 400
+            raise error
         key = UserDelegationKey()
         key.signed_oid = "00000000-0000-0000-0000-000000000001"
         key.signed_tid = "00000000-0000-0000-0000-000000000002"
@@ -236,6 +254,13 @@ class FakeContainerClient:
     def list_blob_names(self, name_starts_with: str | None = None):
         names = sorted(self.blobs())
         return iter([name for name in names if name.startswith(name_starts_with or "")])
+
+
+def _if_match(condition: str | None, current: StoredObject | None) -> bool:
+    """Whether an ``If-Match`` header value admits the stored blob, as Azure decides."""
+    if current is None or condition is None:
+        return False
+    return any(tag.strip() in ("*", current.version) for tag in condition.split(","))
 
 
 class FakeBlobClient:
@@ -270,7 +295,7 @@ class FakeBlobClient:
         exists_refused = (match_condition is MatchConditions.IfMissing or not overwrite) and current is not None
         if exists_refused:
             raise _azure_error(ResourceExistsError, "BlobAlreadyExists", "blob already exists")
-        if match_condition is MatchConditions.IfNotModified and (current is None or current.version != etag):
+        if match_condition is MatchConditions.IfNotModified and not _if_match(etag, current):
             raise _azure_error(ResourceModifiedError, StorageErrorCode.CONDITION_NOT_MET, "condition not met")
         stored = StoredObject(
             data=bytes(data),

@@ -16,9 +16,11 @@ class ObjectStat:
     form differs by backend (a GCS generation, an Azure or S3 ETag).
 
     A write that changes an object's bytes always changes its version. A write
-    that keeps the bytes may keep the version, because S3 derives its ETag from
-    the content. A conditional writer must therefore keep the state it relies
-    on in the bytes, not only in metadata.
+    that keeps the bytes may keep the version, and a write that stores earlier
+    bytes again may bring back their version, because S3 derives its ETag from
+    the content (see ``ObjectStore.versions_unique_per_write``). A conditional
+    writer must therefore keep the state it relies on in the bytes, not only
+    in metadata.
 
     ``size`` is the stored length in bytes. ``metadata`` is the object's user
     metadata, read-only.

@@ -14,7 +14,12 @@ from urllib.parse import parse_qs, urlsplit
 
 import boto3
 import pytest
-from azure.core.exceptions import ResourceExistsError, ResourceModifiedError, ResourceNotFoundError
+from azure.core.exceptions import (
+    HttpResponseError,
+    ResourceExistsError,
+    ResourceModifiedError,
+    ResourceNotFoundError,
+)
 from botocore.exceptions import ClientError
 from google.api_core.exceptions import NotFound
 from google.cloud import storage
@@ -23,10 +28,12 @@ from kestrel_sdk.objectstore import (
     BucketNotConfiguredError,
     ObjectAlreadyExistsError,
     ObjectNotFoundError,
+    ObjectStat,
     ObjectStore,
     ObjectStoreError,
     VersionMismatchError,
 )
+from kestrel_sdk.objectstore._base import ObjectStoreBase, WriteRequest
 from kestrel_sdk.objectstore.azure_blob import AzureBlobObjectStore
 from kestrel_sdk.objectstore.gcs import GCSObjectStore
 from kestrel_sdk.objectstore.s3 import S3ObjectStore
@@ -168,6 +175,77 @@ def test_no_backend_defaults_its_bucket(cls: type) -> None:
     assert first.default is inspect.Parameter.empty
 
 
+@pytest.mark.parametrize(
+    ("cls", "unique"), [(GCSObjectStore, True), (AzureBlobObjectStore, True), (S3ObjectStore, False)]
+)
+def test_each_backend_declares_whether_its_versions_are_unique_per_write(cls: type, unique: bool) -> None:
+    # Declared in the backend's own class body: the base class has no default.
+    assert cls.__dict__["versions_unique_per_write"] is unique
+    assert "versions_unique_per_write" not in vars(ObjectStoreBase)
+
+
+class _ProviderCallRefused(AssertionError):
+    pass
+
+
+class _NoProviderCalls(ObjectStoreBase):
+    """A backend whose every provider primitive fails the test if reached."""
+
+    versions_unique_per_write = True
+
+    def _refuse(self, *args: object) -> Any:
+        raise _ProviderCallRefused(f"a provider primitive was called with {args!r}")
+
+    def _load(self, key: str) -> bytes:
+        return self._refuse(key)
+
+    def _head(self, key: str) -> ObjectStat | None:
+        return self._refuse(key)
+
+    def _save(self, write: WriteRequest) -> ObjectStat:
+        return self._refuse(write)
+
+    def _save_if_absent(self, write: WriteRequest) -> ObjectStat:
+        return self._refuse(write)
+
+    def _write_if_version_matches(self, write: WriteRequest, expected_version: str) -> ObjectStat:
+        return self._refuse(write, expected_version)
+
+    def _delete(self, key: str) -> None:
+        self._refuse(key)
+
+    def _list_keys(self, prefix: str) -> Any:
+        return self._refuse(prefix)
+
+    def _presigned_url(self, key: str, expires_in_seconds: int) -> str:
+        return self._refuse(key, expires_in_seconds)
+
+    def _durable_url(self, key: str) -> str:
+        return self._refuse(key)
+
+
+@pytest.mark.parametrize("version", ["*", '"0x1","0x2"', 'W/"0x1"', '"0x1" ', "١٢"])
+def test_an_invalid_version_is_refused_before_any_provider_call(version: str) -> None:
+    with pytest.raises(ValueError, match="expected_version"):
+        _NoProviderCalls().write_if_version_matches("k", b"v", expected_version=version)
+
+
+def test_a_key_over_the_segment_limit_is_refused_before_any_provider_call() -> None:
+    store = _NoProviderCalls()
+    key = "/".join(["s"] * 255)
+
+    for call in (
+        lambda: store.load(key),
+        lambda: store.save(key, b"v"),
+        lambda: store.write_if_version_matches(key, b"v", expected_version='"0x1"'),
+        lambda: store.presigned_url(key, expires_in=timedelta(minutes=1)),
+    ):
+        with pytest.raises(ValueError, match="at most 254"):
+            call()
+    with pytest.raises(_ProviderCallRefused):
+        store.load("/".join(["s"] * 254))
+
+
 def test_unset_bucket_is_refused_before_any_default_client_is_built(monkeypatch: pytest.MonkeyPatch) -> None:
     def no_client(*args: object, **kwargs: object) -> None:
         raise AssertionError("a client was built for an unset bucket")
@@ -207,7 +285,7 @@ def test_gcs_default_client_uses_application_default_credentials(monkeypatch: py
     assert fake.buckets["configured"]["k"].data == b"v"
 
 
-@pytest.mark.parametrize("version", ["abc", "0", "007", "-1", "1.0", "١٢", '"0x8D"', " 12"])
+@pytest.mark.parametrize("version", ["abc", "0", "007", "-1", "1.0", '"0x8D"'])
 def test_gcs_refuses_a_version_that_is_not_a_generation_without_writing(
     gcs: tuple[GCSObjectStore, FakeGCS], version: str
 ) -> None:
@@ -306,16 +384,50 @@ def test_azure_shared_key_signs_a_read_only_service_sas() -> None:
     assert fake.delegation_key_requests == []
 
 
+def _sas_time(value: str) -> datetime:
+    return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+
+
 def test_azure_token_credential_signs_a_user_delegation_sas() -> None:
     fake = FakeAzure("c")
     store = AzureBlobObjectStore("c", service_client=fake.service_client(_TokenCredential()))
+    before = datetime.now(timezone.utc)
 
     url = store.presigned_url("k", expires_in=timedelta(hours=2))
 
     query = _sas(url)
     assert query["sp"] == "r" and query["skoid"] and query["sig"]
     [(start, expiry)] = fake.delegation_key_requests
-    assert expiry - start == timedelta(hours=2)
+    # The key starts 15 minutes back, for clock skew; the URL still lasts the 2 hours asked.
+    assert expiry - start == timedelta(hours=2, minutes=15)
+    assert timedelta(hours=1, minutes=59) < expiry - before <= timedelta(hours=2, seconds=1)
+    assert _sas_time(query["se"]) == expiry.replace(microsecond=0)
+
+
+def test_azure_token_signing_at_seven_days_tolerates_a_client_clock_ahead_of_azure() -> None:
+    fake = FakeAzure("c", server_clock_behind=timedelta(minutes=10))
+    store = AzureBlobObjectStore("c", service_client=fake.service_client(_TokenCredential()))
+    before = datetime.now(timezone.utc)
+
+    url = store.presigned_url("k", expires_in=timedelta(days=7))
+
+    [(start, expiry)] = fake.delegation_key_requests
+    server_now = fake.server_now()
+    assert start <= server_now, "the key must already be valid on Azure's clock"
+    assert expiry <= server_now + timedelta(days=7)
+    # At the 7-day maximum the URL ends the 15-minute margin early, and says so in its SAS.
+    assert expiry - start == timedelta(days=7)
+    assert timedelta(0) <= expiry - before - timedelta(days=7, minutes=-15) < timedelta(seconds=1)
+    assert _sas_time(_sas(url)["se"]) == expiry.replace(microsecond=0)
+
+
+def test_azure_token_signing_fails_loudly_past_the_clock_skew_margin() -> None:
+    fake = FakeAzure("c", server_clock_behind=timedelta(minutes=20))
+    store = AzureBlobObjectStore("c", service_client=fake.service_client(_TokenCredential()))
+
+    with pytest.raises(HttpResponseError) as raised:
+        store.presigned_url("k", expires_in=timedelta(days=7))
+    assert raised.value.status_code == 400
 
 
 def test_azure_client_without_a_signing_credential_cannot_presign() -> None:
