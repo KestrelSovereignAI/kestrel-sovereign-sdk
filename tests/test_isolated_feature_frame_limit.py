@@ -411,3 +411,20 @@ async def test_config_transition_refused_before_sending_does_not_fence():
         service_reader.close()
         await asyncio.gather(service_task, return_exceptions=True)
         await client.close()
+
+
+@pytest.mark.asyncio
+async def test_service_never_writes_an_oversized_response():
+    """The service's own send path replaces the reply; the peer is not needed."""
+    writer = _CapturingWriter()
+    service = IsolatedFeatureService(name="frames", version="1.0.0")
+    service._writer = writer
+
+    await service._send(JsonRpcResponse(id=5, result="y" * MAX_FRAME_BYTES))
+
+    assert len(writer.frames) == 1
+    assert len(writer.frames[0]) <= MAX_FRAME_BYTES
+    reply = decode_message(writer.frames[0])
+    assert reply.id == 5
+    assert reply.error is not None
+    assert reply.error.code == FRAME_TOO_LARGE_ERROR_CODE
