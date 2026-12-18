@@ -380,3 +380,34 @@ def test_replacement_error_for_a_huge_request_id_stays_within_the_limit():
     assert reply.id is None
     assert reply.error is not None
     assert reply.error.code == FRAME_TOO_LARGE_ERROR_CODE
+
+
+@pytest.mark.asyncio
+async def test_config_transition_refused_before_sending_does_not_fence():
+    """Nothing reached the child, so this is a plain rejection."""
+    from .test_isolated_feature import memory_stdio_pair
+
+    host_reader, host_writer, service_reader, service_writer = memory_stdio_pair()
+
+    class TransitionService(IsolatedFeatureService):
+        def __init__(self) -> None:
+            super().__init__(name="transition", version="1.0.0")
+            self.advertise_config_transition()
+
+        async def on_config_transition(self, next_config):
+            return ConfigTransitionResult.restart_required()
+
+    service = TransitionService()
+    service_task = asyncio.create_task(service.serve(service_reader, service_writer))
+    client = IsolatedFeatureClient(host_reader, host_writer)
+    try:
+        await client.initialize(config={"token": "old"})
+        with pytest.raises(ConfigTransitionError) as raised:
+            await client.prepare_config_transition({"token": "z" * MAX_FRAME_BYTES})
+        assert isinstance(raised.value.__cause__, FrameTooLargeError)
+        assert raised.value.__cause__.unsent is True
+        assert client.replacement_required is False
+    finally:
+        service_reader.close()
+        await asyncio.gather(service_task, return_exceptions=True)
+        await client.close()
