@@ -863,7 +863,10 @@ Use `FixedExposure.from_hosting_costs` with decimal USD for the same period.
 It rounds the combined maximum up and the guaranteed baseline down. Exclude
 only costs already committed without the pilot. Model each provider attempt,
 including retries, with `InferenceTariff` and the provider's full enforced
-context limit. Its rates are USD millionths per million tokens.
+context limit. Enter the highest billable rates in USD millionths per
+million tokens, including cache writes, priority and reasoning. Bound output
+across every choice and reserve all additional fees. Reject any route whose
+price, context or other charges cannot be constrained before dispatch.
 
 Only the host can authorize paid work. Use Sovereign Core's transactional
 `SponsorBudget` for reservations and claims across processes. A local

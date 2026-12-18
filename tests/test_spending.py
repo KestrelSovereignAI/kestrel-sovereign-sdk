@@ -87,7 +87,7 @@ def test_inference_tariff_uses_full_context_and_conservative_integer_rounding():
 
 
 @pytest.mark.parametrize("args", [
-    (0, 1, 1, 1, 0), (1, 2, 1, 1, 0), (1, 1, 0, 1, 0),
+    (0, 1, 1, 1, 0), (1, 0, 1, 1, 0), (1, 1, 0, 1, 0),
     (1, 1, 1, False, 0), (1, 1, 1, 1, -1), (MAX_MICROS, 1, MAX_MICROS, 1, 1),
 ])
 def test_invalid_inference_tariff(args):
@@ -117,3 +117,12 @@ def test_hosting_excludes_only_guaranteed_costs_without_creating_credit():
             combined_max_usd=Decimal("50"), guaranteed_baseline_usd=Decimal("40.0000001"),
         )
         assert exposure.incremental_hosting_micros == 10_000_000
+
+
+def test_multiple_choices_and_cache_write_ceiling():
+    # One shared input at the maximum write rate, nine billed completions.
+    plan = InferenceTariff(
+        context_tokens=128_000, output_tokens=9 * 16_000, max_input_rate=6_000_000,
+        max_output_rate=15_000_000, surcharge_bps=0,
+    )
+    assert plan.ceiling() == 2_928_000

@@ -16,14 +16,19 @@ def validate_micros(amount: int) -> int:
 
 def usd_micros(value: Decimal) -> int:
     """Round liabilities up to whole millionths without context-dependent rounding."""
+    return _convert_micros(value, round_up=True)
+
+
+def _convert_micros(value: Decimal, *, round_up: bool) -> int:
     if not isinstance(value, Decimal) or not value.is_finite() or value < 0 or value > MAX_MICROS:
         raise ValueError("Expected a finite nonnegative USD amount")
     if not value:
         return 0
     if value < Decimal("0.000001"):
-        return 1
+        return int(round_up)
     numerator, denominator = value.as_integer_ratio()
-    return validate_micros((numerator * 1_000_000 + denominator - 1) // denominator)
+    offset = denominator - 1 if round_up else 0
+    return validate_micros((numerator * 1_000_000 + offset) // denominator)
 
 
 class Expense(StrEnum):
@@ -106,24 +111,26 @@ class InferenceTariff:
 
     Input must cover the provider's enforced context limit, including hidden
     framing, history and tools. A token-count estimate is not an upper bound.
-    The host must constrain output and route prices at the provider boundary.
+    Rates must cover the highest applicable price across all enabled billing
+    classes, including cache writes, reasoning, priority and long contexts.
+    Output is the aggregate across all choices. Include separately billed
+    add-ons in request_micros. Hosts must enforce these bounds on the wire
+    and refuse routes with unknown charges or multiplicity.
     """
 
     context_tokens: int
     output_tokens: int
-    input_rate: int
-    output_rate: int
+    max_input_rate: int
+    max_output_rate: int
     surcharge_bps: int
     request_micros: int = 0
 
     def __post_init__(self):
-        for value in (self.context_tokens, self.output_tokens, self.input_rate, self.output_rate):
+        for value in (self.context_tokens, self.output_tokens, self.max_input_rate, self.max_output_rate):
             if not validate_micros(value):
                 raise ValueError("A paid inference tariff requires positive rates and limits")
         validate_micros(self.surcharge_bps)
         validate_micros(self.request_micros)
-        if self.output_tokens > self.context_tokens:
-            raise ValueError("Output exceeds the context limit")
         self.ceiling()
 
     def ceiling(self, *, output_tokens: int | None = None) -> int:
@@ -132,8 +139,8 @@ class InferenceTariff:
         if not validate_micros(output) or output > self.output_tokens:
             raise ValueError("Output is outside the approved range")
         base = (
-            (self.input_rate * self.context_tokens + 999_999) // 1_000_000
-            + (self.output_rate * output + 999_999) // 1_000_000
+            (self.max_input_rate * self.context_tokens + 999_999) // 1_000_000
+            + (self.max_output_rate * output + 999_999) // 1_000_000
             + self.request_micros
         )
         return validate_micros((base * (10_000 + self.surcharge_bps) + 9_999) // 10_000)
@@ -163,11 +170,7 @@ class FixedExposure:
         combined = usd_micros(combined_max_usd)
         # An offset is the reverse of a liability. Validate both inputs, but
         # deduct only complete, guaranteed microdollars, even at low precision.
-        usd_micros(guaranteed_baseline_usd)
-        baseline = 0
-        if guaranteed_baseline_usd >= Decimal("0.000001"):
-            numerator, denominator = guaranteed_baseline_usd.as_integer_ratio()
-            baseline = numerator * 1_000_000 // denominator
+        baseline = _convert_micros(guaranteed_baseline_usd, round_up=False)
         incremental = max(0, combined - baseline)
         return cls(provider_micros, incremental, setup_micros)
 
