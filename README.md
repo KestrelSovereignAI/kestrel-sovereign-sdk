@@ -859,6 +859,17 @@ belong to the host. Never advertise these operations as agent tools.
 Use integer USD millionths. Convert decimal liabilities with `usd_micros`,
 which rounds upward. Include every model, delivery and overhead cost.
 The fixed hold counts against the same limit for the entire window.
+Use `FixedExposure.from_hosting_costs` with decimal USD for the same period.
+It rounds the combined maximum up and the guaranteed baseline down. Exclude
+only costs already committed without the pilot. Model each provider attempt,
+including retries, with `InferenceTariff` and the sum of enforced input
+context maxima across all billable prompts, including repeated inputs. Enter the highest billable rates in USD millionths per
+million tokens, including cache writes, priority and reasoning. Bound output
+across every choice. Set `input_lines` and `output_lines` to the maximum
+numbers of separately rounded input and output charges. Reserve all additional
+fees, minimums and rounding allowances in `request_micros`. Reject any route whose
+price, context or other charges cannot be constrained before dispatch.
+
 Only the host can authorize paid work. Use Sovereign Core's transactional
 `SponsorBudget` for reservations and claims across processes. A local
 snapshot can be stale and grants no authority to spend.

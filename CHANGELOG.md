@@ -2,6 +2,15 @@
 
 All notable changes to this project are documented in this file.
 
+## Unreleased
+
+### Added
+
+- `kestrel_sdk.spending.InferenceTariff` calculates an upper bound per
+  inference attempt, including output limits, fixed charges and fees.
+  `FixedExposure` combines the provider and setup allowances with only
+  incremental hosting costs for the same spending window.
+
 ## 0.59.0 (2026-12-18)
 
 ### Added
