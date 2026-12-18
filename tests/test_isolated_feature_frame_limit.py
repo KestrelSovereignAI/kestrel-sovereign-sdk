@@ -34,6 +34,7 @@ from kestrel_sdk.isolated_feature import (
     decode_message,
     encode_message,
 )
+from kestrel_sdk.isolated_feature.protocol import read_frame
 from kestrel_sdk.isolated_feature.service import _ThreadedStdioReader
 
 OVER_DEFAULT_LIMIT = 100 * 1024  # over asyncio's 64 KiB default
@@ -133,85 +134,52 @@ async def test_subprocess_round_trips_frames_over_64k_and_survives_oversized_one
 
 
 @pytest.mark.asyncio
-async def test_client_reader_skips_an_oversized_response_and_keeps_reading():
-    """A non-conforming peer's oversized frame fails its request only."""
+async def test_client_ends_the_connection_on_an_oversized_inbound_frame():
+    """No waiting for the rest of the frame: a stalled peer cannot strand calls."""
     reader = asyncio.StreamReader(limit=MAX_FRAME_BYTES)
     writer = _CapturingWriter()
     client = IsolatedFeatureClient(reader, writer)
     try:
-        first = asyncio.create_task(client.request("tools/call", {"n": 1}))
-        second = asyncio.create_task(client.request("tools/call", {"n": 2}))
-        await _wait_for_frames(writer, 2)
-        first_id = decode_message(writer.frames[0]).id
-        second_id = decode_message(writer.frames[1]).id
-
-        reader.feed_data(
-            encode_message(
-                JsonRpcResponse(
-                    id=first_id, result={"text": "z" * (MAX_FRAME_BYTES + 10)}
-                )
-            )
-        )
-        big = "w" * OVER_DEFAULT_LIMIT
-        reader.feed_data(encode_message(JsonRpcResponse(id=second_id, result=big)))
-
-        with pytest.raises(FrameTooLargeError):
-            await asyncio.wait_for(first, timeout=5)
-        assert await asyncio.wait_for(second, timeout=5) == big
-        assert client._closed_exc is None
+        call = asyncio.create_task(client.request("tools/call", {"n": 1}))
+        await _wait_for_frames(writer, 1)
+        # Over the limit, then the peer stalls: no newline and no EOF.
+        reader.feed_data(b'{"jsonrpc":"2.0","id":1,"result":"' + b"z" * MAX_FRAME_BYTES)
+        with pytest.raises(ProtocolError) as raised:
+            await asyncio.wait_for(call, timeout=5)
+        assert not isinstance(raised.value, FrameTooLargeError)
+        assert client._closed_exc is not None
     finally:
         reader.feed_eof()
         await client.close()
 
 
 @pytest.mark.asyncio
-async def test_service_reader_answers_an_oversized_request_and_keeps_serving():
+async def test_service_stops_serving_on_an_oversized_inbound_frame():
+    """No waiting for the rest of the frame: a stalled peer cannot wedge it."""
     reader = asyncio.StreamReader(limit=MAX_FRAME_BYTES)
     writer = _CapturingWriter()
     service = IsolatedFeatureService(name="frames", version="1.0.0")
     serving = asyncio.create_task(service.serve(reader, writer))
     try:
         reader.feed_data(
-            encode_message(
-                JsonRpcRequest(
-                    method="tools/call",
-                    params={"name": "x", "arguments": {"t": "z" * MAX_FRAME_BYTES}},
-                    id=7,
-                )
-            )
+            b'{"jsonrpc":"2.0","id":7,"method":"x","params":"' + b"z" * MAX_FRAME_BYTES
         )
-        reader.feed_data(encode_message(JsonRpcRequest(method="health", id=8)))
-        await _wait_for_frames(writer, 2)
-
-        oversized, health = (decode_message(frame) for frame in writer.frames)
-        assert oversized.id == 7
-        assert oversized.error is not None
-        assert "size limit" in oversized.error.message
-        assert health.id == 8
-        assert health.error is None
-        assert not serving.done()
+        with pytest.raises(FrameTooLargeError):
+            await asyncio.wait_for(serving, timeout=5)
+        assert writer.frames == []
     finally:
         reader.feed_eof()
-        await asyncio.wait_for(serving, timeout=5)
+        await asyncio.gather(serving, return_exceptions=True)
 
 
 @pytest.mark.asyncio
-async def test_windows_stdio_reader_bounds_and_skips_an_oversized_line():
-    oversized = encode_message(
-        JsonRpcRequest(method="tools/call", params={"t": "z" * MAX_FRAME_BYTES}, id=3)
-    )
-    over_default = encode_message(
-        JsonRpcRequest(
-            method="tools/call", params={"t": "q" * OVER_DEFAULT_LIMIT}, id=4
-        )
-    )
-    reader = _ThreadedStdioReader(io.BytesIO(oversized + over_default))
+async def test_windows_stdio_reader_stops_at_the_limit():
+    stream = io.BytesIO(b"z" * (3 * MAX_FRAME_BYTES) + b"\n")
+    reader = _ThreadedStdioReader(stream)
     try:
-        with pytest.raises(FrameTooLargeError) as raised:
+        with pytest.raises(FrameTooLargeError):
             await asyncio.wait_for(reader.readline(), timeout=5)
-        assert raised.value.request_id == 3
-        assert await asyncio.wait_for(reader.readline(), timeout=5) == over_default
-        assert await asyncio.wait_for(reader.readline(), timeout=5) == b""
+        assert stream.tell() <= MAX_FRAME_BYTES + 1
     finally:
         reader.close()
 
@@ -249,28 +217,6 @@ async def test_default_limit_readers_still_accept_frames_up_to_the_wire_limit():
     finally:
         reader.feed_eof()
         await asyncio.wait_for(serving, timeout=5)
-
-
-@pytest.mark.asyncio
-async def test_unattributable_oversized_reply_ends_the_connection_instead_of_hanging():
-    reader = asyncio.StreamReader(limit=MAX_FRAME_BYTES)
-    writer = _CapturingWriter()
-    client = IsolatedFeatureClient(reader, writer)
-    try:
-        call = asyncio.create_task(client.request("tools/call", {"n": 1}))
-        await _wait_for_frames(writer, 1)
-        # Valid JSON-RPC, but the id comes after the result, so it cannot be
-        # read from the start of an oversized frame.
-        reader.feed_data(
-            b'{"jsonrpc":"2.0","result":"' + b"z" * MAX_FRAME_BYTES + b'","id":1}\n'
-        )
-        with pytest.raises(ProtocolError) as raised:
-            await asyncio.wait_for(call, timeout=5)
-        assert not isinstance(raised.value, FrameTooLargeError)
-        assert client._closed_exc is not None
-    finally:
-        reader.feed_eof()
-        await client.close()
 
 
 @pytest.mark.asyncio
@@ -428,3 +374,25 @@ async def test_service_never_writes_an_oversized_response():
     assert reply.id == 5
     assert reply.error is not None
     assert reply.error.code == FRAME_TOO_LARGE_ERROR_CODE
+
+
+class _TextLineReader:
+    """A reader without ``readuntil`` that returns text lines."""
+
+    def __init__(self, line: str) -> None:
+        self._line = line
+
+    async def readline(self) -> str:
+        line, self._line = self._line, ""
+        return line
+
+
+@pytest.mark.asyncio
+async def test_text_lines_are_measured_in_utf8_bytes():
+    # Fewer characters than the limit, but more bytes: "é" is two bytes.
+    line = "é" * (MAX_FRAME_BYTES // 2 + 1) + "\n"
+    assert len(line) <= MAX_FRAME_BYTES
+    with pytest.raises(FrameTooLargeError):
+        await read_frame(_TextLineReader(line))
+    small = '{"jsonrpc":"2.0","id":1,"result":"é"}\n'
+    assert await read_frame(_TextLineReader(small)) == small

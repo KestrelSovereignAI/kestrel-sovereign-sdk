@@ -77,12 +77,17 @@ class ProtocolError(ValueError):
 class FrameTooLargeError(ProtocolError):
     """A JSON-RPC frame exceeded :data:`MAX_FRAME_BYTES`.
 
-    Only the request the frame belongs to fails; the connection stays open.
-    ``request_id`` is that request's id when it is known, else ``None``.
-    ``unsent`` is true only when the client refused the request before writing
-    any of it, so the peer never saw it. Otherwise the peer may already have
-    acted on the request, and only its reply was lost. The frame's content is
-    never retained.
+    Each end refuses to send such a frame. The client raises this for an
+    oversized request before writing any of it (``unsent`` is true). The
+    service answers an oversized response with a ``FRAME_TOO_LARGE_ERROR_CODE``
+    error for that request, which the client raises as this error with the
+    request's id (``unsent`` is false: the peer may already have acted on the
+    request). An oversized event is refused to its emitter. In each case only
+    that request or event fails and the connection stays open.
+
+    A peer that sends an oversized frame anyway has broken the protocol.
+    :func:`read_frame` raises this error without reading further, and the
+    reader ends the connection.
     """
 
     def __init__(
@@ -95,12 +100,6 @@ class FrameTooLargeError(ProtocolError):
         super().__init__(message)
         self.request_id = request_id
         self.unsent = unsent
-
-    @classmethod
-    def from_frame_prefix(cls, prefix: bytes) -> FrameTooLargeError:
-        """Build the error for an oversized frame that starts with ``prefix``."""
-
-        return cls(request_id=_frame_request_id(prefix[:_FRAME_ID_PREFIX_BYTES]))
 
 
 class ConfigTransitionError(ProtocolError):
@@ -768,84 +767,55 @@ def decode_message(line: bytes | str) -> JsonRpcMessage:
     return JsonRpcResponse(id=_parse_id(raw["id"]), result=raw["result"])
 
 
-# ``encode_message`` writes requests and responses as {"jsonrpc":"2.0","id":...}
-# so the id of an oversized frame can be read from its first bytes without
-# buffering or decoding the rest. JSON whitespace around the tokens is
-# tolerated; any other shape yields no id, and the reader then cannot say which
-# request the frame answered.
-_FRAME_ID_PREFIX_BYTES = 256
-_FRAME_ID_PREFIX = re.compile(
-    rb'\{\s*"jsonrpc"\s*:\s*"2\.0"\s*,\s*"id"\s*:\s*'
-    rb'(-?[0-9]+|null|"(?:[^"\\]|\\.)*")\s*[,}]'
-)
-
-
-def _frame_request_id(prefix: bytes) -> JsonRpcId:
-    match = _FRAME_ID_PREFIX.match(prefix)
-    if match is None:
-        return None
-    try:
-        return _parse_id(json.loads(match.group(1)))
-    except ValueError:  # JSONDecodeError, UnicodeDecodeError and ProtocolError
-        return None
-
-
 async def read_frame(reader: Any) -> bytes:
     """Read one newline-terminated frame of at most :data:`MAX_FRAME_BYTES`.
 
-    Returns ``b""`` at end of stream, like ``readline()``. A longer frame is
-    consumed through its newline, so the stream stays aligned on the next
-    frame, and reported as :class:`FrameTooLargeError` for the caller to fail
-    that one request. An ``asyncio.StreamReader`` is read in pieces when its
-    own buffer limit is smaller, so the wire limit does not depend on how the
-    reader was constructed. A reader without ``readuntil`` must bound its own
-    reads, and its lines are still length-checked here.
+    Returns ``b""`` at end of stream, like ``readline()``. An
+    ``asyncio.StreamReader`` is read in pieces when its own buffer limit is
+    smaller, so the wire limit does not depend on how the reader was built. A
+    reader without ``readuntil`` must bound its own reads; its lines, bytes or
+    text, are still measured here in UTF-8 bytes.
+
+    A frame over the limit raises :class:`FrameTooLargeError` as soon as the
+    limit is passed, without waiting for the rest of it. A conforming peer
+    never sends one, and the stream cannot be realigned, so the caller must end
+    the connection.
     """
 
     readuntil = getattr(reader, "readuntil", None)
     if readuntil is None:
         line = await reader.readline()
-    else:
-        pieces: list[bytes] = []
-        size = 0
-        while True:
-            try:
-                piece = await readuntil(b"\n")
-            except asyncio.IncompleteReadError as eof:
-                piece = eof.partial
-            except asyncio.LimitOverrunError as overrun:
-                # The reader's buffer limit was reached before the newline.
-                # Take what it holds and keep reading, up to the wire limit.
-                piece = await reader.readexactly(overrun.consumed)
-                pieces.append(piece)
-                size += len(piece)
-                if size > MAX_FRAME_BYTES:
-                    error = FrameTooLargeError.from_frame_prefix(pieces[0])
-                    pieces.clear()
-                    piece = b""
-                    await _discard_rest_of_frame(reader)
-                    raise error from None
-                continue
-            pieces.append(piece)
-            break
-        line = b"".join(pieces)
-        pieces.clear()
-    if len(line) > MAX_FRAME_BYTES:
-        error = FrameTooLargeError.from_frame_prefix(line)
-        line = b""
-        raise error
-    return line
-
-
-async def _discard_rest_of_frame(reader: Any) -> None:
+        size = len(line.encode("utf-8")) if isinstance(line, str) else len(line)
+        if size > MAX_FRAME_BYTES:
+            line = b""
+            raise FrameTooLargeError()
+        return line
+    pieces: list[bytes] = []
+    size = 0
     while True:
         try:
-            await reader.readuntil(b"\n")
-            return
+            piece = await readuntil(b"\n")
+            done = True
+        except asyncio.IncompleteReadError as eof:
+            piece = eof.partial
+            done = True
         except asyncio.LimitOverrunError as overrun:
-            await reader.readexactly(overrun.consumed)
-        except asyncio.IncompleteReadError:
-            return
+            # The reader's buffer limit was reached before the newline. Take
+            # what it holds and keep reading, up to the wire limit.
+            piece = await reader.readexactly(overrun.consumed)
+            done = False
+        size += len(piece)
+        if size > MAX_FRAME_BYTES:
+            pieces.clear()
+            piece = b""
+            raise FrameTooLargeError() from None
+        pieces.append(piece)
+        piece = b""
+        if done:
+            break
+    line = b"".join(pieces)
+    pieces.clear()
+    return line
 
 
 def _parse_id(value: Any) -> JsonRpcId:

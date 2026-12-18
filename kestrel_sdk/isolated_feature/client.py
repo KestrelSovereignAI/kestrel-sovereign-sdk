@@ -809,6 +809,7 @@ class IsolatedFeatureClient:
             )
             if len(frame) > MAX_FRAME_BYTES:
                 # Nothing is written, so the connection is unaffected.
+                del frame
                 raise FrameTooLargeError(request_id=request_id, unsent=True)
             self.writer.write(frame)
             # Do not keep a second copy of the request alive while waiting.
@@ -826,26 +827,15 @@ class IsolatedFeatureClient:
             if self._pending.get(request_id) is future:
                 self._pending.pop(request_id, None)
 
-    def _fail_oversized_response(self, request_id: Any) -> None:
-        if request_id is None:
-            # A reply was lost and nothing says which request it answered, so
-            # some caller would wait forever. End the connection instead.
-            raise ProtocolError("an oversized frame could not be matched to a request")
-        pending = self._pending.pop(request_id, None)
-        if pending is not None and not pending.done():
-            pending.set_exception(FrameTooLargeError(request_id=request_id))
-
     async def _read_loop(self) -> None:
         # Default terminal cause if the loop somehow exits without raising.
         raw_exc: BaseException = ConnectionError("isolated feature stream closed")
         try:
             while True:
-                try:
-                    line = await read_frame(self.reader)
-                except FrameTooLargeError as oversized:
-                    # The oversized frame was consumed; fail only its request.
-                    self._fail_oversized_response(oversized.request_id)
-                    continue
+                # An oversized inbound frame raises here and ends the
+                # connection: the service never sends one, so it is a protocol
+                # violation, and the stream cannot be realigned.
+                line = await read_frame(self.reader)
                 if not line:
                     raise EOFError("isolated feature stream closed")
                 message = decode_message(line)
@@ -855,7 +845,11 @@ class IsolatedFeatureClient:
                         and message.error.code == FRAME_TOO_LARGE_ERROR_CODE
                     )
                     if oversized and message.id is None:
-                        self._fail_oversized_response(None)
+                        # A reply was lost and nothing says which request it
+                        # answered, so some caller would wait forever.
+                        raise ProtocolError(
+                            "a frame-size error could not be matched to a request"
+                        )
                     pending = self._pending.pop(message.id, None)
                     if pending is None:
                         continue

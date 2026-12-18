@@ -404,22 +404,15 @@ def _threaded_stdio_read_loop(
 def _read_bounded_line(stream: BinaryIO) -> bytes:
     """Read one line, never buffering more than ``MAX_FRAME_BYTES + 1`` bytes.
 
-    A longer line is consumed through its newline, so the next read starts on
-    the next frame, and reported as :class:`FrameTooLargeError`.
+    A longer line raises :class:`FrameTooLargeError` without reading the rest,
+    and the service then ends the connection (see :func:`read_frame`).
     """
 
     line = stream.readline(MAX_FRAME_BYTES + 1)
     if len(line) <= MAX_FRAME_BYTES:
         return line
-    error = FrameTooLargeError.from_frame_prefix(line)
-    oversized_tail = not line.endswith(b"\n")
     line = b""
-    while oversized_tail:
-        chunk = stream.readline(MAX_FRAME_BYTES + 1)
-        oversized_tail = bool(chunk) and not chunk.endswith(b"\n")
-        # The raised error's traceback keeps this frame's locals alive.
-        chunk = b""
-    raise error
+    raise FrameTooLargeError()
 
 
 def _resolve_weak_reader_result(
@@ -767,19 +760,10 @@ class IsolatedFeatureService:
         self._writer = writer
         try:
             while not self._stopping:
-                try:
-                    line = await read_frame(reader)
-                except FrameTooLargeError as exc:
-                    # The oversized frame was consumed; fail only its request.
-                    await self._send(
-                        JsonRpcResponse(
-                            id=exc.request_id,
-                            error=JsonRpcError(
-                                code=FRAME_TOO_LARGE_ERROR_CODE, message=str(exc)
-                            ),
-                        )
-                    )
-                    continue
+                # An oversized inbound frame raises here and ends serving: the
+                # SDK client never sends one, so it is a protocol violation,
+                # and the stream cannot be realigned.
+                line = await read_frame(reader)
                 if not line:
                     break
                 try:
@@ -1051,10 +1035,10 @@ class IsolatedFeatureService:
         frame = encode_message(message)
         if len(frame) <= MAX_FRAME_BYTES:
             return frame
+        frame = b""
         error = FrameTooLargeError()
         if not isinstance(message, JsonRpcResponse):
             raise error
-        frame = b""
         replacement = encode_message(
             JsonRpcResponse(
                 id=message.id,
