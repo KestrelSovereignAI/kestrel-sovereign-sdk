@@ -588,3 +588,13 @@ def test_asdict_renders_evidence_as_a_plain_json_serializable_dict():
     as_dict["timestamp"] = as_dict["timestamp"].isoformat()
     as_dict["direction"] = as_dict["direction"].value
     assert json.loads(json.dumps(as_dict))["verified_sender"]["scheme"] == "telegram"
+
+
+def test_evidence_alone_copies_and_pickles_to_an_equal_read_only_view():
+    evidence = _sender().evidence
+
+    for duplicate in (copy.copy(evidence), pickle.loads(pickle.dumps(evidence))):
+        assert duplicate == evidence
+        assert type(duplicate) is type(evidence)
+        with pytest.raises(TypeError):
+            duplicate["update_id"] = "forged"  # type: ignore[index]
