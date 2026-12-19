@@ -16,12 +16,14 @@ All notable changes to this project are documented in this file.
   anything else raises `ValueError`. The record has no field for trust,
   standing, principal or "is Sovereign": deciding who a sender is belongs to
   the host. `ChannelMessage` accepts only this exact type, never a subclass,
-  on construction and on every later assignment. Its `evidence` is a
+  on construction and on every later attribute assignment. Its `evidence` is a
   read-only mapping; `copy`, `pickle` and `dataclasses.asdict`/`astuple` all
   work, and `asdict` renders it as a plain dict.
 - `ChannelMessage.verified_sender: VerifiedSender | None = None`, the last
-  field, so existing constructions are unchanged. `to_dict` emits it as a
-  dictionary or `None`, so its output gains only a `verified_sender` key.
+  field and keyword-only, so existing constructions are unchanged, including
+  positional construction of subclasses that add their own fields. `to_dict`
+  emits it as a dictionary or `None`, so its output gains only a
+  `verified_sender` key.
 
 ### Changed
 

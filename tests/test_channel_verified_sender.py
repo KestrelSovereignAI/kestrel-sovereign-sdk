@@ -598,3 +598,44 @@ def test_evidence_alone_copies_and_pickles_to_an_equal_read_only_view():
         assert type(duplicate) is type(evidence)
         with pytest.raises(TypeError):
             duplicate["update_id"] = "forged"  # type: ignore[index]
+
+
+def test_a_subclass_adding_a_field_keeps_its_positional_order():
+    @dataclasses.dataclass
+    class Threaded(ChannelMessage):
+        thread_id: str = ""
+
+    timestamp = datetime(2026, 12, 19, 12, 0, tzinfo=timezone.utc)
+    message = Threaded(
+        "telegram",
+        MessageDirection.INBOUND,
+        "123456789",
+        "agent",
+        "hello",
+        "message-1",
+        timestamp,
+        {},
+        "did:kestrel:test",
+        "THREAD",
+    )
+
+    assert message.thread_id == "THREAD"
+    assert message.verified_sender is None
+
+
+def test_verified_sender_cannot_be_passed_positionally():
+    timestamp = datetime(2026, 12, 19, 12, 0, tzinfo=timezone.utc)
+
+    with pytest.raises(TypeError):
+        ChannelMessage(
+            "telegram",
+            MessageDirection.INBOUND,
+            "123456789",
+            "agent",
+            "hello",
+            "message-1",
+            timestamp,
+            {},
+            "did:kestrel:test",
+            _sender(),
+        )

@@ -244,7 +244,9 @@ class ChannelMessage:
     ``verified_sender`` is set only by the adapter whose transport proved the
     sender; it is ``None`` otherwise. Any code can set it, so the host accepts
     it only from the adapter registered for its scheme. :meth:`from_dict`
-    strips it unless the caller names the one scheme it accepts.
+    strips it unless the caller names the one scheme it accepts. ``repr`` and
+    ``dataclasses.asdict`` include the record's evidence values, so a host
+    that logs whole messages logs evidence too.
     """
 
     channel_type: str
@@ -256,7 +258,9 @@ class ChannelMessage:
     timestamp: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     metadata: dict[str, Any] = field(default_factory=dict)
     agent_id: str = ""
-    verified_sender: VerifiedSender | None = None
+    # Keyword-only, so a subclass that adds its own fields keeps its
+    # positional constructor order unchanged.
+    verified_sender: VerifiedSender | None = field(default=None, kw_only=True)
 
     def __setattr__(self, name: str, value: Any) -> None:
         # Checked on every assignment, not only at construction, and by exact
