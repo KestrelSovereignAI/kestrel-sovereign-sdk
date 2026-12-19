@@ -311,7 +311,7 @@ def test_from_dict_strips_any_record_without_the_opt_in(carried):
     restored = ChannelMessage.from_dict(data)
 
     assert restored.verified_sender is None
-    assert ChannelMessage.from_dict(data, accept_verified_sender=False).verified_sender is None
+    assert ChannelMessage.from_dict(data, accept_verified_sender_scheme=None).verified_sender is None
 
 
 def test_from_dict_strips_a_constructed_record_without_the_opt_in():
@@ -326,7 +326,7 @@ def test_from_dict_does_not_mutate_its_input():
     snapshot = copy.deepcopy(data)
 
     ChannelMessage.from_dict(data)
-    ChannelMessage.from_dict(data, accept_verified_sender=True)
+    ChannelMessage.from_dict(data, accept_verified_sender_scheme="telegram")
 
     assert data == snapshot
 
@@ -336,7 +336,7 @@ def test_from_dict_with_the_opt_in_round_trips_exactly(reference):
     message = _message(verified_sender=_sender(reference=reference))
     wire = json.loads(json.dumps(message.to_dict()))
 
-    restored = ChannelMessage.from_dict(wire, accept_verified_sender=True)
+    restored = ChannelMessage.from_dict(wire, accept_verified_sender_scheme="telegram")
 
     assert restored.verified_sender == message.verified_sender
     assert isinstance(restored.verified_sender, VerifiedSender)
@@ -348,7 +348,7 @@ def test_from_dict_with_the_opt_in_accepts_a_constructed_record():
     data = _message().to_dict()
     data["verified_sender"] = _sender()
 
-    restored = ChannelMessage.from_dict(data, accept_verified_sender=True)
+    restored = ChannelMessage.from_dict(data, accept_verified_sender_scheme="telegram")
 
     assert restored.verified_sender == _sender()
 
@@ -356,9 +356,9 @@ def test_from_dict_with_the_opt_in_accepts_a_constructed_record():
 def test_from_dict_with_the_opt_in_and_no_record_gives_none():
     data = _message().to_dict()
 
-    assert ChannelMessage.from_dict(data, accept_verified_sender=True).verified_sender is None
+    assert ChannelMessage.from_dict(data, accept_verified_sender_scheme="telegram").verified_sender is None
     del data["verified_sender"]
-    assert ChannelMessage.from_dict(data, accept_verified_sender=True).verified_sender is None
+    assert ChannelMessage.from_dict(data, accept_verified_sender_scheme="telegram").verified_sender is None
 
 
 def test_from_dict_with_the_opt_in_accepts_an_absent_reference():
@@ -367,7 +367,7 @@ def test_from_dict_with_the_opt_in_accepts_an_absent_reference():
     data = _message().to_dict()
     data["verified_sender"] = record
 
-    restored = ChannelMessage.from_dict(data, accept_verified_sender=True)
+    restored = ChannelMessage.from_dict(data, accept_verified_sender_scheme="telegram")
 
     assert restored.verified_sender == _sender()
 
@@ -410,7 +410,7 @@ def test_from_dict_with_the_opt_in_raises_on_a_malformed_record(record):
     data["verified_sender"] = record
 
     with pytest.raises(ValueError):
-        ChannelMessage.from_dict(data, accept_verified_sender=True)
+        ChannelMessage.from_dict(data, accept_verified_sender_scheme="telegram")
 
 
 @pytest.mark.parametrize("record", _malformed_records())
@@ -419,16 +419,96 @@ def test_verified_sender_from_dict_raises_on_a_malformed_record(record):
         VerifiedSender.from_dict(record)
 
 
-@pytest.mark.parametrize("opt_in", [1, "true", "yes", None])
-def test_the_opt_in_must_be_an_explicit_bool(opt_in):
+@pytest.mark.parametrize("opt_in", [True, 1, b"telegram", ["telegram"]])
+def test_the_accepted_scheme_must_be_a_string(opt_in):
+    data = _message().to_dict()
+
+    with pytest.raises(TypeError):
+        ChannelMessage.from_dict(data, accept_verified_sender_scheme=opt_in)
+
+
+@pytest.mark.parametrize("opt_in", ["", "Telegram", " telegram", "telegram ", "1telegram"])
+def test_the_accepted_scheme_must_be_a_scheme_token(opt_in):
+    data = _message().to_dict()
+
+    with pytest.raises(ValueError):
+        ChannelMessage.from_dict(data, accept_verified_sender_scheme=opt_in)
+
+
+def test_the_boolean_opt_in_is_gone():
     data = _message(verified_sender=_sender()).to_dict()
 
     with pytest.raises(TypeError):
-        ChannelMessage.from_dict(data, accept_verified_sender=opt_in)
+        ChannelMessage.from_dict(data, accept_verified_sender=True)  # type: ignore[call-arg]
 
 
 def test_the_opt_in_is_keyword_only():
     data = _message(verified_sender=_sender()).to_dict()
 
     with pytest.raises(TypeError):
-        ChannelMessage.from_dict(data, True)  # type: ignore[misc]
+        ChannelMessage.from_dict(data, "telegram")  # type: ignore[misc]
+
+
+@pytest.mark.parametrize("carried", [_record(scheme="email"), _sender(scheme="did")])
+def test_the_opt_in_refuses_a_record_of_another_scheme(carried):
+    data = _message().to_dict()
+    data["verified_sender"] = carried
+
+    with pytest.raises(ValueError):
+        ChannelMessage.from_dict(data, accept_verified_sender_scheme="telegram")
+
+
+def test_the_opt_in_accepts_its_own_scheme_only():
+    data = _message().to_dict()
+    data["verified_sender"] = _record(scheme="email", identity="alice@example.com")
+
+    restored = ChannelMessage.from_dict(data, accept_verified_sender_scheme="email")
+
+    assert restored.verified_sender == _sender(scheme="email", identity="alice@example.com")
+
+
+# --- The type cannot be extended -----------------------------------------------
+
+
+def test_verified_sender_cannot_be_subclassed():
+    with pytest.raises(TypeError):
+
+        class WithVerdict(VerifiedSender):  # noqa: F841
+            is_sovereign = True
+
+    with pytest.raises(TypeError):
+        type("WithVerdict", (VerifiedSender,), {"is_sovereign": True})
+
+
+# --- dataclasses helpers work on records ---------------------------------------
+
+
+def test_asdict_and_astuple_work_on_a_record_and_a_message():
+    sender = _sender(reference="<id-1@example.com>")
+    message = _message(verified_sender=sender)
+
+    as_dict = dataclasses.asdict(sender)
+    assert dict(as_dict["evidence"]) == dict(sender.evidence)
+    assert {key: value for key, value in as_dict.items() if key != "evidence"} == {
+        "scheme": "telegram",
+        "identity": "123456789",
+        "method": "bot-api-update",
+        "reference": "<id-1@example.com>",
+    }
+    assert dataclasses.astuple(sender)[:3] == ("telegram", "123456789", "bot-api-update")
+    message_dict = dataclasses.asdict(message)
+    assert dict(message_dict["verified_sender"]["evidence"]) == dict(sender.evidence)
+    assert dataclasses.astuple(message)[-1][0] == "telegram"
+
+
+def test_evidence_view_has_no_writable_state():
+    evidence = _sender().evidence
+
+    with pytest.raises(AttributeError):
+        evidence._entries = {"update_id": "forged"}  # type: ignore[attr-defined]
+    with pytest.raises(AttributeError):
+        evidence.extra = "added"  # type: ignore[attr-defined]
+    with pytest.raises(TypeError):
+        evidence._entries["update_id"] = "forged"  # type: ignore[attr-defined]
+    assert copy.deepcopy(evidence) == evidence
+    assert evidence == {"update_id": "987654", "chat_id": "123456789"}

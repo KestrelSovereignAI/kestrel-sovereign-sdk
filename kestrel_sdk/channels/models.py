@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import uuid
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
@@ -40,6 +40,17 @@ _VERIFIED_SENDER_FIELDS = frozenset(
 _REQUIRED_VERIFIED_SENDER_FIELDS = _VERIFIED_SENDER_FIELDS - {"reference"}
 
 
+def _validated_scheme(value: object, field_name: str) -> str:
+    """Return ``value`` if it is a scheme token; never echo it."""
+
+    if type(value) is not str or not _SCHEME.fullmatch(value):
+        raise ValueError(
+            f"{field_name} must be a lowercase token of at most 32 characters "
+            "matching [a-z][a-z0-9_-]*"
+        )
+    return value
+
+
 def _verified_text(value: object, field_name: str, max_length: int) -> str:
     """Return ``value`` if it is bounded printable text; never echo it."""
 
@@ -55,6 +66,41 @@ def _verified_text(value: object, field_name: str, max_length: int) -> str:
             f"{max_length} characters without surrounding whitespace"
         )
     return value
+
+
+class _FrozenEvidence(Mapping[str, str]):
+    """Read-only string-to-string evidence that copies and pickles as itself.
+
+    ``MappingProxyType`` is read-only too, but it cannot be deep-copied, so
+    ``dataclasses.asdict`` and ``astuple`` raised on any record holding one.
+    This view copies and pickles by rebuilding from a plain copy.
+    """
+
+    __slots__ = ("_entries",)
+
+    def __init__(self, entries: Mapping[str, str]) -> None:
+        object.__setattr__(self, "_entries", MappingProxyType(dict(entries)))
+
+    def __setattr__(self, name: str, value: object) -> None:
+        raise AttributeError("evidence is read-only")
+
+    def __delattr__(self, name: str) -> None:
+        raise AttributeError("evidence is read-only")
+
+    def __getitem__(self, key: str) -> str:
+        return self._entries[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._entries)
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
+    def __repr__(self) -> str:
+        return f"{type(self).__name__}({dict(self._entries)!r})"
+
+    def __reduce__(self) -> tuple[type[_FrozenEvidence], tuple[dict[str, str]]]:
+        return (type(self), (dict(self._entries),))
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,6 +126,11 @@ class VerifiedSender:
     Every string must be non-empty, ``str.isprintable()``, within its bound and
     without surrounding whitespace; nothing is normalized. Anything else raises
     ``ValueError`` whose message names the field but never the value.
+    Printable is not unambiguous: lookalike characters and some invisible ones
+    (such as a Hangul filler) pass. A host must match identities exactly and
+    must never treat how an identity renders as evidence of who it is.
+
+    The type cannot be subclassed, so no subclass can add a verdict to it.
 
     Any code can construct this record, so holding one proves nothing. The
     host accepts it only from the adapter registered for its ``scheme`` and
@@ -93,12 +144,11 @@ class VerifiedSender:
     evidence: Mapping[str, str]
     reference: str | None = None
 
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        raise TypeError("VerifiedSender cannot be subclassed")
+
     def __post_init__(self) -> None:
-        if type(self.scheme) is not str or not _SCHEME.fullmatch(self.scheme):
-            raise ValueError(
-                "scheme must be a lowercase token of at most 32 characters "
-                "matching [a-z][a-z0-9_-]*"
-            )
+        _validated_scheme(self.scheme, "scheme")
         _verified_text(self.identity, "identity", _MAX_IDENTITY_LENGTH)
         _verified_text(self.method, "method", _MAX_METHOD_LENGTH)
         if not isinstance(self.evidence, Mapping):
@@ -111,7 +161,7 @@ class VerifiedSender:
         for key, value in evidence.items():
             _verified_text(key, "evidence key", _MAX_EVIDENCE_KEY_LENGTH)
             _verified_text(value, "evidence value", _MAX_EVIDENCE_VALUE_LENGTH)
-        object.__setattr__(self, "evidence", MappingProxyType(evidence))
+        object.__setattr__(self, "evidence", _FrozenEvidence(evidence))
         if self.reference is not None:
             _verified_text(self.reference, "reference", _MAX_REFERENCE_LENGTH)
 
@@ -127,8 +177,8 @@ class VerifiedSender:
         )
 
     def __reduce__(self) -> tuple[type[VerifiedSender], tuple[Any, ...]]:
-        # The read-only evidence view cannot be pickled or deep-copied; rebuild
-        # through the validating constructor from a plain copy instead.
+        # Rebuild through the validating constructor from a plain copy, so a
+        # pickled record cannot skip validation.
         return (
             type(self),
             (
@@ -184,7 +234,7 @@ class ChannelMessage:
     ``verified_sender`` is set only by the adapter whose transport proved the
     sender; it is ``None`` otherwise. Any code can set it, so the host accepts
     it only from the adapter registered for its scheme. :meth:`from_dict`
-    strips it unless the caller explicitly opts in.
+    strips it unless the caller names the one scheme it accepts.
     """
 
     channel_type: str
@@ -227,7 +277,10 @@ class ChannelMessage:
 
     @classmethod
     def from_dict(
-        cls, data: dict[str, Any], *, accept_verified_sender: bool = False
+        cls,
+        data: dict[str, Any],
+        *,
+        accept_verified_sender_scheme: str | None = None,
     ) -> "ChannelMessage":
         """Deserialize from a dictionary, ignoring unknown keys.
 
@@ -235,19 +288,30 @@ class ChannelMessage:
         message has ``verified_sender=None`` even when ``data`` carries a
         well-formed record. Every ingress deserialized from outside the
         process (bridge, webhook, API JSON) gets the strip without asking.
-        Only a caller that passes ``accept_verified_sender=True``, which the
-        host does only on the path of the adapter registered for that scheme,
-        has it parsed; then a malformed record raises ``ValueError`` and is
-        never dropped.
+
+        Only a caller that names the scheme it accepts, which the host does
+        only on the path of the adapter registered for that scheme, has the
+        record parsed. Then a malformed record, or a record of any other
+        scheme, raises ``ValueError`` and is never dropped. The accepted
+        scheme must be a scheme token: anything but a string raises
+        ``TypeError``, and a malformed string raises ``ValueError``.
         """
 
-        if type(accept_verified_sender) is not bool:
-            raise TypeError("accept_verified_sender must be a bool")
+        if accept_verified_sender_scheme is not None:
+            if type(accept_verified_sender_scheme) is not str:
+                raise TypeError("accept_verified_sender_scheme must be a str or None")
+            _validated_scheme(
+                accept_verified_sender_scheme, "accept_verified_sender_scheme"
+            )
         payload = dict(data)
         verified_sender = payload.pop("verified_sender", None)
-        if accept_verified_sender and verified_sender is not None:
+        if accept_verified_sender_scheme is not None and verified_sender is not None:
             if not isinstance(verified_sender, VerifiedSender):
                 verified_sender = VerifiedSender.from_dict(verified_sender)
+            if verified_sender.scheme != accept_verified_sender_scheme:
+                raise ValueError(
+                    "verified_sender scheme is not the scheme this caller accepts"
+                )
             payload["verified_sender"] = verified_sender
         if not isinstance(payload.get("direction"), MessageDirection):
             payload["direction"] = MessageDirection(payload["direction"])

@@ -15,7 +15,8 @@ All notable changes to this project are documented in this file.
   must be non-empty, printable, bounded and without surrounding whitespace;
   anything else raises `ValueError`. The record has no field for trust,
   standing, principal or "is Sovereign": deciding who a sender is belongs to
-  the host.
+  the host. It cannot be subclassed. Its `evidence` is a read-only mapping
+  that `copy`, `pickle` and `dataclasses.asdict`/`astuple` all handle.
 - `ChannelMessage.verified_sender: VerifiedSender | None = None`, the last
   field, so existing constructions are unchanged. `to_dict` emits it as a
   dictionary or `None`, so its output gains only a `verified_sender` key.
@@ -23,11 +24,12 @@ All notable changes to this project are documented in this file.
 ### Changed
 
 - `ChannelMessage.from_dict` fails closed on `verified_sender`: it strips the
-  record unless the caller passes the keyword-only
-  `accept_verified_sender=True`. Hosts pass it only on the path of the adapter
-  registered for that scheme, so bridge, webhook and API JSON ingress get the
-  strip without asking. With the opt-in, a malformed record raises
-  `ValueError` and is never dropped.
+  record unless the caller names the one scheme it accepts with the
+  keyword-only `accept_verified_sender_scheme="<scheme>"`. Hosts pass it only
+  on the path of the adapter registered for that scheme, so bridge, webhook
+  and API JSON ingress get the strip without asking. With the opt-in, a
+  malformed record or a record of any other scheme raises `ValueError` and is
+  never dropped.
 
 ## 0.60.0 (2026-12-18)
 
