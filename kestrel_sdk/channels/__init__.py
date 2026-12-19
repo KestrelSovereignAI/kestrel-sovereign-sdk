@@ -13,6 +13,7 @@ from .models import (
     DeliveryStatus,
     MessageCallback,
     MessageDirection,
+    VerifiedSender,
 )
 
 CHANNEL_ADAPTER_ENTRY_POINT_GROUP = "kestrel_sovereign.channel_adapters"
@@ -26,4 +27,5 @@ __all__ = [
     "DeliveryStatus",
     "MessageCallback",
     "MessageDirection",
+    "VerifiedSender",
 ]
