@@ -1,4 +1,4 @@
-"""Send a JSON webhook over the SDK's public, DNS-pinned HTTPS transport."""
+"""Send JSON webhooks and transfer bounded media over public, DNS-pinned HTTPS."""
 
 import asyncio
 import json
@@ -47,7 +47,7 @@ def _private_http_logging():
             logger.removeFilter(allow_other_requests)
 
 
-async def _read_receipt(response, limit: int) -> dict:
+async def _bounded_body(response, limit: int) -> bytes:
     """Bound the wire bytes before decoding. Never surface response text on failure."""
     body = bytearray()
     if response.headers.get("content-encoding", "identity") != "identity":
@@ -56,6 +56,11 @@ async def _read_receipt(response, limit: int) -> dict:
         if len(chunk) + len(body) > limit:
             raise WebhookOutcomeUnknown("Webhook receipt too large")
         body.extend(chunk)
+    return bytes(body)
+
+
+async def _read_receipt(response, limit: int) -> dict:
+    body = await _bounded_body(response, limit)
     try:
         value = json.loads(body.decode("utf-8"))
     except (ValueError, RecursionError):
@@ -83,8 +88,6 @@ async def post_webhook_json(
     A 2xx response describes HTTP acceptance only. The caller owns the meaning
     of the status code and any downstream delivery confirmation.
     """
-    import httpx
-
     if (
         not math.isfinite(timeout_seconds)
         or timeout_seconds <= 0
@@ -105,7 +108,103 @@ async def post_webhook_json(
     if len(body) > max_payload_bytes:
         raise WebhookRequestError("Webhook payload exceeds the configured byte limit")
 
-    headers = {"Content-Type": "application/json"}
+    return await _exchange(
+        "POST",
+        url,
+        body,
+        "application/json",
+        bearer_token,
+        timeout_seconds,
+        max_receipt_bytes,
+        before_dispatch,
+        on_accept,
+        None,
+    )
+
+
+async def transfer_private_media(
+    url: str,
+    *,
+    bearer_token: str,
+    max_bytes: int,
+    timeout_seconds: float = 15,
+    upload: tuple[str, str, bytes] | None = None,
+    fields: dict[str, str] | None = None,
+    max_receipt_bytes: int = 64 * 1024,
+) -> bytes:
+    """Bounded authenticated HTTPS GET or one multipart POST. No redirects or retries.
+
+    Callers must restrict credential destinations to their provider. For uploads
+    supply a field name, MIME type and private content. Never send a local filename.
+    """
+    if (
+        not bearer_token
+        or not math.isfinite(timeout_seconds)
+        or timeout_seconds <= 0
+        or min(max_bytes, max_receipt_bytes) <= 0
+        or not isinstance(url, str)
+        or "#" in url
+    ):
+        raise WebhookRequestError("Invalid media transfer settings")
+    body, content_type = b"", None
+    if upload is not None:
+        body, content_type = await _multipart(upload, fields, max_bytes)
+    result: list[bytes] = []
+    status = await _exchange(
+        "POST" if upload else "GET",
+        url,
+        body,
+        content_type,
+        bearer_token,
+        timeout_seconds,
+        max_receipt_bytes if upload else max_bytes,
+        None,
+        None,
+        result.append,
+    )
+    if not result:
+        raise WebhookOutcomeUnknown(f"Media endpoint returned status {status}")
+    return result[0]
+
+
+async def _multipart(
+    upload: tuple[str, str, bytes], fields: dict[str, str] | None, limit: int
+) -> tuple[bytes, str]:
+    import httpx
+
+    key, mime, data = upload
+    if (
+        not isinstance(data, bytes)
+        or not data
+        or len(data) > limit
+        or not key
+        or not mime
+        or not mime.isascii()
+        or not mime.isprintable()
+        or any(not name.isidentifier() for name in [key, *(fields or {})])
+        or key in (fields or {})
+        or sum(len(k) + len(v) for k, v in (fields or {}).items()) > 4096
+    ):
+        raise WebhookRequestError("Invalid media upload")
+    form = httpx.Request("POST", "/", data=fields, files={key: ("media", data, mime)})
+    return await form.aread(), form.headers["content-type"]
+
+
+async def _exchange(
+    method: str,
+    url: str,
+    body: bytes,
+    content_type: str | None,
+    bearer_token: str | None,
+    timeout_seconds: float,
+    max_receipt_bytes: int,
+    before_dispatch: Callable[[], None | Awaitable[None]] | None,
+    on_accept: Callable[[dict], None] | None,
+    on_bytes: Callable[[bytes], None] | None,
+) -> int:
+    import httpx
+
+    headers = {"Content-Type": content_type} if content_type else {}
     if bearer_token is not None:
         if not bearer_token or any(not 33 <= ord(char) <= 126 for char in bearer_token):
             raise WebhookRequestError("Webhook bearer credential is invalid")
@@ -116,7 +215,7 @@ async def post_webhook_json(
         async with asyncio.timeout(timeout_seconds):
             try:
                 destination = await assert_safe_url(url, allowed_schemes=("https",))
-                request = httpx.Request("POST", destination.url, content=body, headers=headers)
+                request = httpx.Request(method, destination.url, content=body, headers=headers)
             except (SSRFError, httpx.InvalidURL):
                 request = None
             if request is None:
@@ -135,6 +234,8 @@ async def post_webhook_json(
                     try:
                         if on_accept is not None and response.is_success:
                             on_accept(await _read_receipt(response, max_receipt_bytes))
+                        if on_bytes is not None and response.is_success:
+                            on_bytes(await _bounded_body(response, max_receipt_bytes))
                         return response.status_code
                     finally:
                         await response.aclose()

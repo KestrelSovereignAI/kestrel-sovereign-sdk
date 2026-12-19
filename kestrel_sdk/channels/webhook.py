@@ -36,6 +36,15 @@ class IncomingSelection(_DirectMessage):
     choice_id: Identifier = Field(repr=False)
 
 
+class IncomingVoice(_DirectMessage):
+    """Opt-in quoted voice note. The private host authorizes retrieval, never the agent."""
+
+    kind: Literal["voice"] = "voice"
+    in_reply_to: Identifier = Field(repr=False)
+    media_id: Identifier = Field(repr=False)
+    sha256: str = Field(pattern=r"^[a-f0-9]{64}$", repr=False)
+
+
 class ReplyButton(_Record):
     """The host owns the opaque choice, never infer a decision from the label."""
 
@@ -69,6 +78,14 @@ class PrivateReply(_Record):
         return self
 
 
+class PrivateImageQuestion(PrivateReply):
+    """One uploaded image and an explicit choice, in response to a direct request."""
+
+    incoming: IncomingText = Field(repr=False)
+    image_id: Identifier = Field(repr=False)
+    buttons: list[ReplyButton] = Field(min_length=2, max_length=3, repr=False)
+
+
 class AcceptedReply(_Record):
     """Provider acceptance. Delivery still requires a separate receipt."""
 
@@ -90,7 +107,8 @@ class ChannelCallback(_Record):
     account: Identifier = Field(repr=False)
     events: list[
         Annotated[
-            IncomingText | IncomingSelection | UnsupportedMedia | DeliveryUpdate, Field(discriminator="kind")
+            IncomingText | IncomingSelection | IncomingVoice | UnsupportedMedia | DeliveryUpdate,
+            Field(discriminator="kind"),
         ]
     ] = Field(max_length=256, repr=False)
 
