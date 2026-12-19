@@ -101,3 +101,70 @@ def test_button_round_trip_separates_opaque_choices_from_authority():
     ):
         with pytest.raises(ValidationError):
             PrivateReply(account="host", incoming=event, text="Ação", buttons=buttons)
+
+
+def test_voice_and_photo_contracts_are_private_and_scoped():
+    from kestrel_sdk.channels.webhook import (
+        IncomingVoice,
+        PrivateImageQuestion,
+        ReplyButton,
+    )
+
+    envelope = {"message_id": "private-id", "peer": "private-peer", "timestamp": 1}
+    note = IncomingVoice(**envelope, media_id="private-media", in_reply_to="private-photo", sha256="a" * 64)
+    batch = ChannelCallback(account="host", events=[note])
+    assert ChannelCallback.from_payload(batch.to_payload()) == batch
+    for invalid in ({"sha256": "wrong"}, {"in_reply_to": ""}, {"media_url": "https://example.org"}):
+        with pytest.raises(ValidationError):
+            IncomingVoice.model_validate(note.model_dump() | invalid)
+    buttons = [ReplyButton(choice_id=choice, label=choice) for choice in ("yes", "no")]
+    question = PrivateImageQuestion(
+        account="host",
+        incoming=IncomingText(**envelope, text="private-text"),
+        text="private-question",
+        image_id="private-upload",
+        buttons=buttons,
+    )
+    assert "private-" not in repr(note) + repr(question)
+    with pytest.raises(ValidationError):
+        PrivateImageQuestion.model_validate(question.model_dump() | {"buttons": [buttons[0].model_dump()]})
+
+
+@pytest.mark.asyncio
+async def test_private_media_envelope_bounds_and_local_destination_denial():
+    from email.parser import BytesParser
+    from email.policy import default
+
+    import httpx
+
+    from kestrel_sdk.webhooks import (
+        WebhookOutcomeUnknown,
+        WebhookRequestError,
+        _bounded_body,
+        _multipart,
+        transfer_private_media,
+    )
+
+    content = b"\xff\x00\nprivate"
+    upload = ("file", "image/jpeg", content)
+    wire, mime = await _multipart(upload, {"type": "image/jpeg"}, len(content))
+    msg = BytesParser(policy=default).parsebytes(b"Content-Type: " + mime.encode() + b"\r\n\r\n" + wire)
+    field, file = msg.iter_parts()
+    assert field.get_content().strip() == "image/jpeg" and file.get_filename() == "media"
+    assert file.get_payload(decode=True) == content
+    for data in [
+        ("file", "image/jpeg", b""),
+        ("file", "invalid\rmime", content),
+        ("file", "image/jpeg", content + b"!"),
+    ]:
+        with pytest.raises(WebhookRequestError):
+            await _multipart(data, {}, len(content))
+    for item in (None, upload):
+        with pytest.raises(WebhookRequestError, match="HTTPS validation"):
+            await transfer_private_media(
+                "https://127.0.0.1/private", bearer_token="private", max_bytes=len(content), upload=item
+            )
+    for headers, limit in (({}, 1), ({"content-encoding": "gzip"}, 1000)):
+        with pytest.raises(WebhookOutcomeUnknown):
+            await _bounded_body(httpx.Response(200, headers=headers, stream=httpx.ByteStream(content)), limit)
+    assert await _bounded_body(httpx.Response(200, stream=httpx.ByteStream(content)), len(content)) == content
