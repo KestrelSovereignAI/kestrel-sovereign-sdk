@@ -73,13 +73,17 @@ class _FrozenEvidence(Mapping[str, str]):
 
     ``MappingProxyType`` is read-only too, but it cannot be deep-copied, so
     ``dataclasses.asdict`` and ``astuple`` raised on any record holding one.
-    This view copies and pickles by rebuilding from a plain copy.
+    This view is built once in ``__new__`` (there is no ``__init__`` to call
+    again), pickles by rebuilding from a plain copy, and deep-copies to a
+    plain ``dict``, so ``asdict`` output stays JSON-serializable.
     """
 
     __slots__ = ("_entries",)
 
-    def __init__(self, entries: Mapping[str, str]) -> None:
+    def __new__(cls, entries: Mapping[str, str]) -> _FrozenEvidence:
+        self = super().__new__(cls)
         object.__setattr__(self, "_entries", MappingProxyType(dict(entries)))
+        return self
 
     def __setattr__(self, name: str, value: object) -> None:
         raise AttributeError("evidence is read-only")
@@ -101,6 +105,9 @@ class _FrozenEvidence(Mapping[str, str]):
 
     def __reduce__(self) -> tuple[type[_FrozenEvidence], tuple[dict[str, str]]]:
         return (type(self), (dict(self._entries),))
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> dict[str, str]:
+        return dict(self._entries)
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,7 +137,10 @@ class VerifiedSender:
     (such as a Hangul filler) pass. A host must match identities exactly and
     must never treat how an identity renders as evidence of who it is.
 
-    The type cannot be subclassed, so no subclass can add a verdict to it.
+    :class:`ChannelMessage` accepts only this exact type, never a subclass,
+    so no subclass can add a verdict to a message's record. Subclassing also
+    raises ``TypeError`` as a courtesy, though a cooperating base class can
+    get around that.
 
     Any code can construct this record, so holding one proves nothing. The
     host accepts it only from the adapter registered for its ``scheme`` and
@@ -248,11 +258,16 @@ class ChannelMessage:
     agent_id: str = ""
     verified_sender: VerifiedSender | None = None
 
-    def __post_init__(self) -> None:
-        if self.verified_sender is not None and not isinstance(
-            self.verified_sender, VerifiedSender
+    def __setattr__(self, name: str, value: Any) -> None:
+        # Checked on every assignment, not only at construction, and by exact
+        # type, so neither a later assignment nor a subclass gets a record in.
+        if (
+            name == "verified_sender"
+            and value is not None
+            and type(value) is not VerifiedSender
         ):
             raise TypeError("verified_sender must be a VerifiedSender or None")
+        object.__setattr__(self, name, value)
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize to a stable JSON-shaped dictionary.
@@ -306,7 +321,7 @@ class ChannelMessage:
         payload = dict(data)
         verified_sender = payload.pop("verified_sender", None)
         if accept_verified_sender_scheme is not None and verified_sender is not None:
-            if not isinstance(verified_sender, VerifiedSender):
+            if type(verified_sender) is not VerifiedSender:
                 verified_sender = VerifiedSender.from_dict(verified_sender)
             if verified_sender.scheme != accept_verified_sender_scheme:
                 raise ValueError(

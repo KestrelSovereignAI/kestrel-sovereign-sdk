@@ -512,3 +512,79 @@ def test_evidence_view_has_no_writable_state():
         evidence._entries["update_id"] = "forged"  # type: ignore[attr-defined]
     assert copy.deepcopy(evidence) == evidence
     assert evidence == {"update_id": "987654", "chat_id": "123456789"}
+
+
+# --- Second-review hardening ---------------------------------------------------
+
+
+def test_evidence_cannot_be_reinitialized():
+    sender = _sender()
+    members = {sender}
+
+    sender.evidence.__init__({"chat_id": "attacker", "x": 1})  # type: ignore[misc]
+
+    assert dict(sender.evidence) == {"update_id": "987654", "chat_id": "123456789"}
+    assert sender in members
+
+
+def _mixin_subclass():
+    class Swallow:
+        def __init_subclass__(cls, **kwargs):
+            pass
+
+    class WithVerdict(Swallow, VerifiedSender):
+        __slots__ = ()
+        is_sovereign = True
+
+    return WithVerdict
+
+
+def test_a_message_refuses_a_subclass_that_slipped_past_the_courtesy_guard():
+    forged = _mixin_subclass()(**_record())
+    assert isinstance(forged, VerifiedSender)
+
+    with pytest.raises(TypeError):
+        _message(verified_sender=forged)
+    data = _message().to_dict()
+    data["verified_sender"] = forged
+    with pytest.raises(ValueError):
+        ChannelMessage.from_dict(data, accept_verified_sender_scheme="telegram")
+
+
+@pytest.mark.parametrize("bad_value", [_record(), "telegram:123", object()])
+def test_a_message_refuses_a_later_assignment_of_another_type(bad_value):
+    message = _message()
+
+    with pytest.raises(TypeError):
+        message.verified_sender = bad_value
+    assert message.verified_sender is None
+
+
+def test_a_message_refuses_a_later_assignment_of_a_subclass():
+    message = _message(verified_sender=_sender())
+
+    with pytest.raises(TypeError):
+        message.verified_sender = _mixin_subclass()(**_record())
+    assert message.verified_sender == _sender()
+
+
+def test_a_message_accepts_a_later_assignment_of_a_record_or_none():
+    message = _message()
+
+    message.verified_sender = _sender()
+    assert message.verified_sender == _sender()
+    message.verified_sender = None
+    assert message.verified_sender is None
+
+
+def test_asdict_renders_evidence_as_a_plain_json_serializable_dict():
+    sender = _sender()
+    as_dict = dataclasses.asdict(_message(verified_sender=sender))
+
+    evidence = as_dict["verified_sender"]["evidence"]
+    assert type(evidence) is dict
+    evidence["update_id"] = "forged"
+    assert sender.evidence["update_id"] == "987654"
+    as_dict["timestamp"] = as_dict["timestamp"].isoformat()
+    as_dict["direction"] = as_dict["direction"].value
+    assert json.loads(json.dumps(as_dict))["verified_sender"]["scheme"] == "telegram"
