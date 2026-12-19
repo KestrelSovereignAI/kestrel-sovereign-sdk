@@ -136,4 +136,10 @@ packages = ["kestrel_sdk"]
 include = ["/kestrel_sdk/**/*", "/CHANGELOG.md", "/README.md", "/LICENSE", "/pyproject.toml", "/docs/llm-completion.md"]
 
 [tool.pytest.ini_options]
-addopts = "-p no:kestrel"
+# --strict-markers: every marker in use must be registered (here or by a
+# plugin such as pytest-asyncio, anyio or pytest-timeout), so a typo or a
+# marker for an uninstalled plugin fails collection instead of being ignored.
+addopts = "-p no:kestrel --strict-markers"
+# Every async fixture in the suite is function-scoped, so this matches
+# today's behaviour and silences pytest-asyncio's unset-scope warning.
+asyncio_default_fixture_loop_scope = "function"

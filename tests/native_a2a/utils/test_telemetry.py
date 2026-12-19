@@ -260,7 +260,6 @@ def test_trace_class_dunder_not_traced(mock_span: mock.MagicMock) -> None:
     assert hasattr(obj, 'x')
 
 
-@pytest.mark.xdist_group(name='telemetry_isolation')
 @pytest.mark.parametrize(
     'env_value,expected_tracing',
     [
@@ -284,7 +283,6 @@ def test_env_var_controls_instrumentation(
     assert is_noop != expected_tracing
 
 
-@pytest.mark.xdist_group(name='telemetry_isolation')
 def test_env_var_disabled_logs_message(
     reload_telemetry_module: Callable[[str | None], Any],
     caplog: pytest.LogCaptureFixture,

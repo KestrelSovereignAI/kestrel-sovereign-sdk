@@ -5,7 +5,7 @@ regenerate via `python scripts/generate_repo_map.py` (refreshed nightly by
 `.github/workflows/repo-map.yml`). No timestamp on purpose: the nightly job
 commits only when the tree actually changes; `git log REPO_MAP.md` has the date.
 
-**Scope:** 386 tracked files (354 `.py`, 10 `.md`, 22 other). Excludes caches, lockfiles, and build artifacts.
+**Scope:** 387 tracked files (355 `.py`, 10 `.md`, 22 other). Excludes caches, lockfiles, and build artifacts.
 
 **Format per file:** `path — one-line purpose` plus the public top-level Python symbols on the next line
 (classes and functions; private `_name` skipped).
@@ -106,7 +106,7 @@ Repo entry points and standard project files.
 - **kestrel_sdk/isolated_feature/context.py** — Task-local access to trusted isolated-tool execution metadata.
   - `def get_tool_execution_context()`
 - **kestrel_sdk/isolated_feature/protocol.py** — Versioned JSON-RPC protocol for isolated feature runtimes.
-  - `class ProtocolError`; `class ConfigTransitionError`; `class ConfigTransitionUnsupportedError`; `class ToolExecutionContextUnsupportedError`; `class HostIngressError`; `class HostIngressUnsupportedError`; `class HostIngressUnknownNameError`; `def validate_host_ingress_name(value)`; `…`
+  - `class ProtocolError`; `class FrameTooLargeError`; `class ConfigTransitionError`; `class ConfigTransitionUnsupportedError`; `class ToolExecutionContextUnsupportedError`; `class HostIngressError`; `class HostIngressUnsupportedError`; `class HostIngressUnknownNameError`; `…`
 - **kestrel_sdk/isolated_feature/service.py** — Service-side base class for isolated feature runtimes.
   - `class IsolatedFeatureService`
 - **kestrel_sdk/llm/__init__.py** — LLM-related types, protocols, and the adapter contract.
@@ -445,7 +445,7 @@ Repo entry points and standard project files.
 - **kestrel_sdk/signals/models.py** — Signal Dispatcher data model — public contract.
   - `class SignalMode`; `class Trust`; `class Urgency`; `class Visibility`; `class Status`; `class ResourceLock`; `class CausationFrame`; `class RateLimit`; `…`
 - **kestrel_sdk/spending.py** — Exact, nonrenewing sponsor limits for hosts that authorize paid work.
-  - `def validate_micros(amount)`; `def usd_micros(value)`; `class Expense`; `class CostCeiling`; `class SpendingWindow`; `class BudgetSnapshot`
+  - `def validate_micros(amount)`; `def usd_micros(value)`; `class Expense`; `class CostCeiling`; `class SpendingWindow`; `class BudgetSnapshot`; `class InferenceTariff`; `class FixedExposure`
 - **kestrel_sdk/storage/__init__.py** — Kestrel SDK — Storage provider interfaces.
 - **kestrel_sdk/storage/database/__init__.py** — Kestrel SDK — relational database surface for feature packages.
 - **kestrel_sdk/storage/database/interface.py** — Database backend ABC.
@@ -513,8 +513,8 @@ Repo entry points and standard project files.
 ## `tests/`
 
 - **tests/__init__.py** — —
-- **tests/git_support.py** — One required identity for real, disposable Git fixture commits.
-  - `def commit_fixture(checkout)`
+- **tests/git_support.py** — Disposable Git fixtures that cannot reach the developer's own repository.
+  - `def fixture_git_environment(directory)`; `def fixture_git(directory)`; `def assert_fixture_checkout(checkout)`; `def commit_fixture(checkout)`
 - **tests/native_a2a/__init__.py** — —
 - **tests/native_a2a/compat/__init__.py** — —
 - **tests/native_a2a/compat/v0_3/__init__.py** — —
@@ -572,13 +572,13 @@ Repo entry points and standard project files.
 - **tests/objectstore/fakes.py** — In-memory stand-ins for GCS, Azure Blob and S3, for the ObjectStore contract suite.
   - `class StoredObject`; `class FakeGCS`; `class FakeGCSClient`; `class FakeGCSBucket`; `class FakeGCSBlob`; `class FakeAzure`; `class FakeBlobServiceClient`; `class FakeContainerClient`; `…`
 - **tests/objectstore/test_backends.py** — What each backend adds to the contract: extras, buckets and provider mapping.
-  - `def test_backend_without_its_extra_fails_naming_the_extra(extra)`; `def test_unset_bucket_is_refused_by_name(backend, bucket)`; `def test_malformed_bucket_names_are_refused(backend, bucket)`; `def test_non_string_bucket_is_refused(backend)`; `def test_no_backend_defaults_its_bucket(cls)`; `def test_unset_bucket_is_refused_before_any_default_client_is_built(monkeypatch)`; `def gcs()`; `def test_gcs_default_client_uses_application_default_credentials(monkeypatch)`; `…`
+  - `def test_backend_without_its_extra_fails_naming_the_extra(extra)`; `def test_unset_bucket_is_refused_by_name(backend, bucket)`; `def test_malformed_bucket_names_are_refused(backend, bucket)`; `def test_non_string_bucket_is_refused(backend)`; `def test_no_backend_defaults_its_bucket(cls)`; `def test_each_backend_declares_whether_its_versions_are_unique_per_write(cls, unique)`; `def test_an_invalid_version_is_refused_before_any_provider_call(version)`; `def test_a_key_over_the_segment_limit_is_refused_before_any_provider_call()`; `…`
 - **tests/objectstore/test_contract.py** — The one ObjectStore contract suite, run against every backend target.
   - `def test_every_backend_is_an_object_store(target)`; `def test_save_then_load_round_trips_bytes_and_stat(target, key)`; `def test_empty_object_round_trips(target)`; `def test_missing_object_reads(target)`; `def test_load_if_exists_returns_stored_bytes(target)`; `def test_save_replaces_bytes_and_metadata_without_merging(target)`; `def test_save_if_absent_creates(target)`; `def test_save_if_absent_refuses_an_existing_object(target)`; `…`
 - **tests/objectstore/test_import_rules.py** — Architect ruling rv-4412-2: kestrel_sdk.objectstore can be lifted out unedited.
   - `def import_violations(source, path)`; `def test_k1_non_backend_modules_import_only_the_stdlib_and_their_package()`; `def test_k1_check_flags_every_forbidden_import_form(source)`; `def test_k1_check_accepts_the_stdlib_and_relative_imports()`; `def test_k2_package_lifts_under_another_name_behind_a_stdlib_only_hook()`; `def test_k2_importing_objectstore_loads_no_backend_client_library()`; `def test_k3_backend_imports_only_its_own_client_library(backend)`; `def test_k3_backend_imports_its_client_library_only_inside_functions(backend)`; `…`
 - **tests/objectstore/test_values.py** — ObjectStat, the named errors and the package's public surface.
-  - `def test_public_surface()`; `def test_object_stat_is_immutable_and_owns_its_metadata()`; `def test_object_stat_compares_and_hashes_by_value()`; `def test_object_stat_refuses_malformed_fields(fields, error)`; `def test_object_stat_accepts_metadata_written_by_other_tools()`; `def test_error_hierarchy()`; `def test_errors_carry_their_facts()`
+  - `def test_public_surface()`; `def test_object_stat_is_immutable_and_owns_its_metadata()`; `def test_object_stat_compares_and_hashes_by_value()`; `def test_object_stat_refuses_malformed_fields(fields, error)`; `def test_object_stat_accepts_metadata_written_by_other_tools()`; `def test_error_hierarchy()`; `def test_errors_carry_their_facts()`; `def test_an_object_store_declares_whether_its_versions_are_unique_per_write()`
 - **tests/test_channel_delivery_contracts.py** — —
   - `class EchoChannel`; `class EchoDeliveryProvider`; `def test_async_channel_contract()`; `def test_async_delivery_contract()`; `def test_output_event_envelope_serializes_destination()`; `def test_entry_point_group_constants_are_stable()`
 - **tests/test_channel_webhook.py** — —
@@ -612,7 +612,7 @@ Repo entry points and standard project files.
 - **tests/test_frozen_json.py** — The shared bounded JSON freeze used by public SDK contracts.
   - `def test_freeze_copies_deeply_and_is_read_only()`; `def test_self_reference_is_a_cycle_error_not_recursion()`; `def test_shared_but_acyclic_containers_are_not_cycles()`; `def test_non_string_keys_are_rejected_by_default()`; `def test_non_finite_numbers_are_rejected(number)`; `def test_unsupported_types_are_rejected()`; `def test_depth_nodes_and_keys_budgets()`; `def test_measured_size_equals_canonical_encoding(value)`; `…`
 - **tests/test_git_support.py** — Real disposable fixture commits retain required identity and Git failures.
-  - `def test_fixture_commit_failure_is_not_a_false_commit(tmp_path, checked)`
+  - `def test_fixture_commit_failure_is_not_a_false_commit(tmp_path, checked)`; `def test_fixture_git_environment_drops_every_inherited_git_variable(tmp_path, monkeypatch)`; `def test_fixture_commit_ignores_an_inherited_repository(tmp_path, monkeypatch)`; `def test_fixture_commit_refuses_a_path_that_is_not_its_own_checkout(tmp_path, monkeypatch)`; `def test_release_remote_fixture_ignores_an_inherited_repository(tmp_path, monkeypatch)`
 - **tests/test_governed_operation_contract.py** — The public binding ABI requires an explicit intent key across transports.
   - `def test_operation_id_is_a_required_keyword_in_the_public_binding_contract()`; `def test_transport_identity_cannot_substitute_for_an_operation_id(unrelated_id)`; `def test_published_readme_invoke_examples_bind_the_current_public_contract()`
 - **tests/test_hook_input.py** — SDK 0.9 — HookInput narration-check fields (kestrel-sovereign #1048 Wave 5D).
@@ -633,6 +633,8 @@ Repo entry points and standard project files.
   - `async def test_legacy_service_does_not_advertise_or_receive_transition_requests()`; `async def test_transition_round_trip_receives_next_config_with_old_config_intact()`; `async def test_live_apply_requires_capability_and_commits_config_after_hook()`; `async def test_transition_failure_is_returned_without_reflecting_secrets(caplog)`; `async def test_transition_shutdown_and_health_are_deterministically_serialized()`; `async def test_timed_out_transition_discards_late_response_and_requires_replacement()`; `async def test_restart_required_rejects_repeated_transitions_client_and_service_side()`; `async def test_wrapper_retains_first_replacement_config_after_later_rejection()`; `…`
 - **tests/test_isolated_feature_execution_context.py** — Execution-context propagation and isolation for isolated tool RPCs.
   - `async def test_execution_context_round_trip_does_not_mutate_tool_arguments()`; `async def test_retry_preserves_idempotency_key_and_changes_attempt()`; `async def test_concurrent_calls_cannot_observe_each_others_context()`; `async def test_async_and_sync_handlers_receive_the_same_execution_context()`; `async def test_failure_and_cancelled_wait_leave_no_execution_context_behind()`; `async def test_background_task_loses_execution_context_after_rpc_returns()`; `async def test_cancelled_sync_worker_loses_execution_context_after_rpc_cancellation()`; `async def test_legacy_calls_work_in_both_directions_and_context_fails_closed()`; `…`
+- **tests/test_isolated_feature_frame_limit.py** — Frame size limit for the isolated-feature stdio channel (sdk#155).
+  - `def test_frame_limit_holds_a_maximum_host_ingress_request()`; `async def test_subprocess_round_trips_frames_over_64k_and_survives_oversized_ones()`; `async def test_client_ends_the_connection_on_an_oversized_inbound_frame()`; `async def test_service_stops_serving_on_an_oversized_inbound_frame()`; `async def test_windows_stdio_reader_stops_at_the_limit()`; `async def test_default_limit_readers_still_accept_frames_up_to_the_wire_limit()`; `async def test_idless_frame_size_error_ends_the_connection_instead_of_hanging()`; `async def test_remote_frame_size_error_keeps_the_request_id()`; `…`
 - **tests/test_isolated_feature_host_ingress.py** — Private, capability-negotiated host-ingress contract coverage.
   - `def test_host_ingress_protocol_capability_and_boundary_validation()`; `async def test_non_ascii_host_ingress_names_fail_closed(name)`; `async def test_registered_ingress_is_capability_negotiated_and_tool_invisible()`; `async def test_sync_and_async_host_ingress_handlers_are_supported()`; `async def test_legacy_malformed_and_unknown_ingress_capabilities_fail_closed()`; `async def test_client_and_service_reject_malformed_or_oversized_payloads_safely()`; `async def test_host_ingress_errors_do_not_reflect_handler_or_payload_secrets(caplog)`; `async def test_cancelled_host_ingress_child_returns_generic_error_without_hanging(implementation)`; `…`
 - **tests/test_isolated_feature_robustness.py** — Robustness regressions for the isolated-feature runtime (review Wave 1).
@@ -676,7 +678,7 @@ Repo entry points and standard project files.
 - **tests/test_security_encryption.py** — Tests for SDK encryption key derivation and migration behavior.
   - `def key_shape(request, monkeypatch, tmp_path)`; `def clear_master_key_cache()`; `def test_passphrase_master_key_uses_salted_pbkdf2_600k(monkeypatch, tmp_path)`; `def test_env_passphrase_without_salt_warns_once_and_uses_legacy(monkeypatch, caplog, tmp_path)`; `def test_same_passphrase_and_env_salt_yield_same_key_across_derivations(monkeypatch)`; `def test_key_file_passphrase_persists_salt_next_to_key(monkeypatch, tmp_path)`; `def test_key_file_salt_is_published_privately_without_temp_files(monkeypatch, tmp_path)`; `def test_concurrent_first_starts_converge_on_one_durable_salt(tmp_path)`; `…`
 - **tests/test_spending.py** — —
-  - `def test_rounds_costs_up_independently_of_context()`; `def test_invalid_dollars(bad)`; `def test_rejects_unbounded_totals(bad)`; `def test_nonrenewing_window_respects_holds_and_pause()`; `def test_fixed_exposure_is_part_of_the_same_limit()`
+  - `def test_rounds_costs_up_independently_of_context()`; `def test_invalid_dollars(bad)`; `def test_rejects_unbounded_totals(bad)`; `def test_nonrenewing_window_respects_holds_and_pause()`; `def test_fixed_exposure_is_part_of_the_same_limit()`; `def test_inference_tariff_uses_full_context_and_conservative_integer_rounding()`; `def test_invalid_inference_tariff(args)`; `def test_fixed_hold_only_counts_incremental_hosting_once()`; `…`
 - **tests/test_timeline_protocol.py** — Tests for timeline protocols.
   - `class StubTimeline`; `class StubEvent`; `class StubPerson`; `def test_timeline_protocol_conformance()`; `def test_timeline_protocol_optional_subject_name()`; `def test_event_protocol_conformance()`; `def test_event_protocol_optional_fields()`; `def test_person_protocol_conformance()`; `…`
 - **tests/test_timeline_sharing.py** — Tests for timeline sharing protocols.
