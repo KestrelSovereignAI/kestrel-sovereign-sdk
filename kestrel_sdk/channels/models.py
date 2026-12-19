@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import re
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
+from types import MappingProxyType
 from typing import Any
 
 
@@ -25,9 +27,165 @@ class DeliveryStatus(str, Enum):
     PENDING = "pending"
 
 
+_SCHEME = re.compile(r"[a-z][a-z0-9_-]{0,31}")
+_MAX_IDENTITY_LENGTH = 512
+_MAX_METHOD_LENGTH = 64
+_MAX_REFERENCE_LENGTH = 1024
+_MAX_EVIDENCE_ENTRIES = 16
+_MAX_EVIDENCE_KEY_LENGTH = 64
+_MAX_EVIDENCE_VALUE_LENGTH = 4096
+_VERIFIED_SENDER_FIELDS = frozenset(
+    {"scheme", "identity", "method", "evidence", "reference"}
+)
+_REQUIRED_VERIFIED_SENDER_FIELDS = _VERIFIED_SENDER_FIELDS - {"reference"}
+
+
+def _verified_text(value: object, field_name: str, max_length: int) -> str:
+    """Return ``value`` if it is bounded printable text; never echo it."""
+
+    if (
+        type(value) is not str
+        or not value
+        or len(value) > max_length
+        or value != value.strip()
+        or not value.isprintable()
+    ):
+        raise ValueError(
+            f"{field_name} must be a non-empty printable string of at most "
+            f"{max_length} characters without surrounding whitespace"
+        )
+    return value
+
+
+@dataclass(frozen=True, slots=True)
+class VerifiedSender:
+    """What a channel transport proved about who sent one message.
+
+    The record is a fact about transport evidence, never a verdict. It has no
+    field for trust, standing, principal or "is Sovereign": deciding who a
+    sender is belongs to the host, which resolves the record to a principal.
+    Adapters never decide who the Sovereign is.
+
+    - ``scheme``: lowercase token naming the identity namespace, such as
+      ``telegram``, ``email`` or ``did`` (``[a-z][a-z0-9_-]*``, at most 32).
+    - ``identity``: the channel identity the transport proved (at most 512).
+    - ``method``: how the transport proved it (at most 64).
+    - ``evidence``: one to 16 string-to-string entries holding what proves it
+      (keys at most 64, values at most 4096). Construction copies the mapping
+      into a read-only view, so neither the record nor the caller's mapping
+      can change it afterwards.
+    - ``reference``: optional identifier of the message, such as an email
+      Message-ID (at most 1024). A sender controls it, so it is never evidence.
+
+    Every string must be non-empty, ``str.isprintable()``, within its bound and
+    without surrounding whitespace; nothing is normalized. Anything else raises
+    ``ValueError`` whose message names the field but never the value.
+
+    Any code can construct this record, so holding one proves nothing. The
+    host accepts it only from the adapter registered for its ``scheme`` and
+    strips it from every ingress deserialized from outside the process; see
+    :meth:`ChannelMessage.from_dict`.
+    """
+
+    scheme: str
+    identity: str
+    method: str
+    evidence: Mapping[str, str]
+    reference: str | None = None
+
+    def __post_init__(self) -> None:
+        if type(self.scheme) is not str or not _SCHEME.fullmatch(self.scheme):
+            raise ValueError(
+                "scheme must be a lowercase token of at most 32 characters "
+                "matching [a-z][a-z0-9_-]*"
+            )
+        _verified_text(self.identity, "identity", _MAX_IDENTITY_LENGTH)
+        _verified_text(self.method, "method", _MAX_METHOD_LENGTH)
+        if not isinstance(self.evidence, Mapping):
+            raise ValueError("evidence must be a mapping of strings to strings")
+        evidence = dict(self.evidence)
+        if not 1 <= len(evidence) <= _MAX_EVIDENCE_ENTRIES:
+            raise ValueError(
+                f"evidence must hold between 1 and {_MAX_EVIDENCE_ENTRIES} entries"
+            )
+        for key, value in evidence.items():
+            _verified_text(key, "evidence key", _MAX_EVIDENCE_KEY_LENGTH)
+            _verified_text(value, "evidence value", _MAX_EVIDENCE_VALUE_LENGTH)
+        object.__setattr__(self, "evidence", MappingProxyType(evidence))
+        if self.reference is not None:
+            _verified_text(self.reference, "reference", _MAX_REFERENCE_LENGTH)
+
+    def __hash__(self) -> int:
+        return hash(
+            (
+                self.scheme,
+                self.identity,
+                self.method,
+                frozenset(self.evidence.items()),
+                self.reference,
+            )
+        )
+
+    def __reduce__(self) -> tuple[type[VerifiedSender], tuple[Any, ...]]:
+        # The read-only evidence view cannot be pickled or deep-copied; rebuild
+        # through the validating constructor from a plain copy instead.
+        return (
+            type(self),
+            (
+                self.scheme,
+                self.identity,
+                self.method,
+                dict(self.evidence),
+                self.reference,
+            ),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize to a JSON-shaped dictionary with a plain ``evidence`` dict."""
+
+        return {
+            "scheme": self.scheme,
+            "identity": self.identity,
+            "method": self.method,
+            "evidence": dict(self.evidence),
+            "reference": self.reference,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> VerifiedSender:
+        """Parse a record produced by :meth:`to_dict`, or raise ``ValueError``.
+
+        ``reference`` may be absent. A missing required field, an unknown
+        field (such as a smuggled verdict) or any invalid value is refused.
+        """
+
+        if not isinstance(data, Mapping):
+            raise ValueError("verified_sender must be a mapping")
+        keys = set(data)
+        if not keys <= _VERIFIED_SENDER_FIELDS:
+            raise ValueError("verified_sender has unknown fields")
+        if not _REQUIRED_VERIFIED_SENDER_FIELDS <= keys:
+            raise ValueError(
+                "verified_sender requires scheme, identity, method and evidence"
+            )
+        return cls(
+            scheme=data["scheme"],
+            identity=data["identity"],
+            method=data["method"],
+            evidence=data["evidence"],
+            reference=data.get("reference"),
+        )
+
+
 @dataclass
 class ChannelMessage:
-    """Inbound or outbound message carried by a channel adapter."""
+    """Inbound or outbound message carried by a channel adapter.
+
+    ``verified_sender`` is set only by the adapter whose transport proved the
+    sender; it is ``None`` otherwise. Any code can set it, so the host accepts
+    it only from the adapter registered for its scheme. :meth:`from_dict`
+    strips it unless the caller explicitly opts in.
+    """
 
     channel_type: str
     direction: MessageDirection
@@ -38,9 +196,19 @@ class ChannelMessage:
     timestamp: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     metadata: dict[str, Any] = field(default_factory=dict)
     agent_id: str = ""
+    verified_sender: VerifiedSender | None = None
+
+    def __post_init__(self) -> None:
+        if self.verified_sender is not None and not isinstance(
+            self.verified_sender, VerifiedSender
+        ):
+            raise TypeError("verified_sender must be a VerifiedSender or None")
 
     def to_dict(self) -> dict[str, Any]:
-        """Serialize to a stable JSON-shaped dictionary."""
+        """Serialize to a stable JSON-shaped dictionary.
+
+        ``verified_sender`` is emitted as a dictionary, or ``None``.
+        """
 
         return {
             "id": self.id,
@@ -52,13 +220,35 @@ class ChannelMessage:
             "timestamp": self.timestamp.isoformat(),
             "metadata": self.metadata,
             "agent_id": self.agent_id,
+            "verified_sender": (
+                None if self.verified_sender is None else self.verified_sender.to_dict()
+            ),
         }
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "ChannelMessage":
-        """Deserialize from a dictionary, ignoring unknown keys."""
+    def from_dict(
+        cls, data: dict[str, Any], *, accept_verified_sender: bool = False
+    ) -> "ChannelMessage":
+        """Deserialize from a dictionary, ignoring unknown keys.
 
+        Fails closed on ``verified_sender``: by default it is stripped, so the
+        message has ``verified_sender=None`` even when ``data`` carries a
+        well-formed record. Every ingress deserialized from outside the
+        process (bridge, webhook, API JSON) gets the strip without asking.
+        Only a caller that passes ``accept_verified_sender=True``, which the
+        host does only on the path of the adapter registered for that scheme,
+        has it parsed; then a malformed record raises ``ValueError`` and is
+        never dropped.
+        """
+
+        if type(accept_verified_sender) is not bool:
+            raise TypeError("accept_verified_sender must be a bool")
         payload = dict(data)
+        verified_sender = payload.pop("verified_sender", None)
+        if accept_verified_sender and verified_sender is not None:
+            if not isinstance(verified_sender, VerifiedSender):
+                verified_sender = VerifiedSender.from_dict(verified_sender)
+            payload["verified_sender"] = verified_sender
         if not isinstance(payload.get("direction"), MessageDirection):
             payload["direction"] = MessageDirection(payload["direction"])
         timestamp = payload.get("timestamp")

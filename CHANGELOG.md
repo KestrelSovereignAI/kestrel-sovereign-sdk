@@ -2,6 +2,33 @@
 
 All notable changes to this project are documented in this file.
 
+## 0.62.0 (2026-12-19)
+
+### Added
+
+- `kestrel_sdk.channels.VerifiedSender`, a frozen record of what a channel
+  transport proved about who sent a message (kestrel-sovereign#4586 S1):
+  `scheme` (a lowercase token such as `telegram`, `email` or `did`),
+  `identity`, `method`, `evidence` (one to 16 string-to-string entries, held
+  in a read-only copy) and an optional `reference` such as an email
+  Message-ID, which a sender controls and is never evidence. Every string
+  must be non-empty, printable, bounded and without surrounding whitespace;
+  anything else raises `ValueError`. The record has no field for trust,
+  standing, principal or "is Sovereign": deciding who a sender is belongs to
+  the host.
+- `ChannelMessage.verified_sender: VerifiedSender | None = None`, the last
+  field, so existing constructions are unchanged. `to_dict` emits it as a
+  dictionary or `None`, so its output gains only a `verified_sender` key.
+
+### Changed
+
+- `ChannelMessage.from_dict` fails closed on `verified_sender`: it strips the
+  record unless the caller passes the keyword-only
+  `accept_verified_sender=True`. Hosts pass it only on the path of the adapter
+  registered for that scheme, so bridge, webhook and API JSON ingress get the
+  strip without asking. With the opt-in, a malformed record raises
+  `ValueError` and is never dropped.
+
 ## 0.60.0 (2026-12-18)
 
 ### Added
