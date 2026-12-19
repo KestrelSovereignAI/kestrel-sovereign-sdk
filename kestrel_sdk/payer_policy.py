@@ -359,8 +359,10 @@ class PayerSpec(BaseModel):
         """Raise `UnsupportedCombinationError` if the spec's
         `(resource, vendor, kind)` is not `READY`.
 
-        Used by the wizard before persisting a policy and by
-        `PayerPolicy.model_validator` after construction.
+        Construction never calls this: a `PayerSpec` or `PayerPolicy`
+        can hold a combination that is not `READY`. Callers check
+        explicitly, one slot here or a whole policy with
+        `PayerPolicy.validate_against_matrix`.
         """
         status = status_for(resource_class, self.vendor, self.kind)
         if status is not SupportStatus.READY:
@@ -379,7 +381,12 @@ class PayerSpec(BaseModel):
 
 
 class PayerPolicy(BaseModel):
-    """A complete payer policy for one agent."""
+    """A complete payer policy for one agent.
+
+    Construction (and `from_toml_section`) validates field types and each
+    `PayerSpec`'s own rules, but not the support matrix. Call
+    `validate_against_matrix()` before relying on a policy.
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -421,8 +428,10 @@ class PayerPolicy(BaseModel):
     def from_toml_section(cls, data: Mapping[str, Any]) -> "PayerPolicy":
         """Parse from a kestrel.toml `[payments]` table.
 
-        Strict: rejects unknown keys. Use `from_toml_section_lenient`
-        if forward-compat with newer schema versions is required.
+        Strict: rejects unknown keys, so a table written by a newer schema
+        version fails to parse. There is no lenient variant. Like the
+        constructor, this does not check the support matrix; call
+        `validate_against_matrix()` on the result.
         """
         return cls.model_validate(data)
 

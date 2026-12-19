@@ -340,6 +340,16 @@ class TestPayerPolicy:
         with pytest.raises(UnsupportedCombinationError):
             bad.validate_against_matrix()
 
+    def test_parsing_does_not_check_the_matrix_until_asked(self) -> None:
+        # The docstrings promise only explicit matrix validation; parsing a
+        # non-READY combination succeeds and the explicit check rejects it.
+        section = PayerPolicy.host_env_default().to_toml_section()
+        section["llm"] = {"vendor": "openrouter", "kind": PayerKind.SELF_WALLET.value}
+        parsed = PayerPolicy.from_toml_section(section)
+        assert parsed.llm.kind is PayerKind.SELF_WALLET
+        with pytest.raises(UnsupportedCombinationError):
+            parsed.validate_against_matrix()
+
 
 # =============================================================================
 # TOML round-trip

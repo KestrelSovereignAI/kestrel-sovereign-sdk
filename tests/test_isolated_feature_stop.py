@@ -23,21 +23,21 @@ from kestrel_sdk.isolated_feature import (
     encode_message,
 )
 from kestrel_sdk.isolated_feature.client import SubprocessIsolatedFeatureClient
-from tests.git_support import commit_fixture
+from tests.git_support import assert_fixture_checkout, commit_fixture, fixture_git
 
 
 def _git(cwd: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
-    """Run one local Git command for release-provenance semantic tests."""
+    """Run one local Git command for release-provenance semantic tests.
+
+    Every command runs with the fixture Git environment; anything but ``init``
+    and ``clone`` must also run inside the root of a test-owned checkout.
+    """
 
     if args and args[0] == "commit":
         return commit_fixture(cwd, *args[1:], check=check)
-    return subprocess.run(
-        ["git", *args],
-        cwd=cwd,
-        check=check,
-        text=True,
-        capture_output=True,
-    )
+    if not args or args[0] not in {"init", "clone"}:
+        assert_fixture_checkout(cwd)
+    return fixture_git(cwd, *args, check=check)
 
 
 def _resolve_local_release_tag(checkout: Path, tag: str) -> str:
