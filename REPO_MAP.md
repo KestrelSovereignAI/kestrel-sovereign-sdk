@@ -5,7 +5,7 @@ regenerate via `python scripts/generate_repo_map.py` (refreshed nightly by
 `.github/workflows/repo-map.yml`). No timestamp on purpose: the nightly job
 commits only when the tree actually changes; `git log REPO_MAP.md` has the date.
 
-**Scope:** 387 tracked files (355 `.py`, 10 `.md`, 22 other). Excludes caches, lockfiles, and build artifacts.
+**Scope:** 388 tracked files (356 `.py`, 10 `.md`, 22 other). Excludes caches, lockfiles, and build artifacts.
 
 **Format per file:** `path — one-line purpose` plus the public top-level Python symbols on the next line
 (classes and functions; private `_name` skipped).
@@ -54,9 +54,9 @@ Repo entry points and standard project files.
 - **kestrel_sdk/channels/base.py** — Abstract base class for channel adapter packages.
   - `class ChannelAdapter`
 - **kestrel_sdk/channels/models.py** — Shared models for channel adapter packages.
-  - `class MessageDirection`; `class DeliveryStatus`; `class ChannelMessage`; `class DeliveryReceipt`; `class ChannelConfig`
+  - `class MessageDirection`; `class DeliveryStatus`; `class VerifiedSender`; `class ChannelMessage`; `class DeliveryReceipt`; `class ChannelConfig`
 - **kestrel_sdk/channels/webhook.py** — Private, pre-routing channel callbacks.
-  - `class IncomingText`; `class IncomingSelection`; `class ReplyButton`; `class UnsupportedMedia`; `class PrivateReply`; `class AcceptedReply`; `class DeliveryUpdate`; `class ChannelCallback`
+  - `class IncomingText`; `class IncomingSelection`; `class IncomingVoice`; `class ReplyButton`; `class UnsupportedMedia`; `class PrivateReply`; `class PrivateImageQuestion`; `class AcceptedReply`; `…`
 - **kestrel_sdk/computer_use/__init__.py** — Public visual computer-use contracts; no provider/browser runtime imports.
 - **kestrel_sdk/computer_use/acquisition.py** — Optional host-owned acquisition custody for non-idempotent native creates.
   - `class EnvironmentAcquisitionPreparation`; `class EnvironmentAcquisitionCheckpoint`; `class EnvironmentAcquisitionStorage`; `class EnvironmentAcquisitionAttempt`; `class EnvironmentAcquisitionCustody`; `class CustodiedEnvironmentProvider`
@@ -495,8 +495,8 @@ Repo entry points and standard project files.
   - `class VoiceInfo`; `class VoiceConfig`; `class PersonalityFingerprint`; `def match_voice(personality, available_voices)`; `def split_sentences(text)`; `class TTSProvider`; `class STTProvider`
 - **kestrel_sdk/voice/conversation_base.py** — ConversationProvider — speech-to-speech provider contract.
   - `class AudioFormat`; `class TurnDetectionConfig`; `class ToolDef`; `class RealtimeTransport`; `class ConversationCapabilities`; `class EphemeralClientSecret`; `class RealtimeClientSession`; `class VoiceToolCall`; `…`
-- **kestrel_sdk/webhooks.py** — Send a JSON webhook over the SDK's public, DNS-pinned HTTPS transport.
-  - `class WebhookRequestError`; `class WebhookOutcomeUnknown`; `async def post_webhook_json(url, payload)`
+- **kestrel_sdk/webhooks.py** — Send JSON webhooks and transfer bounded media over public, DNS-pinned HTTPS.
+  - `class WebhookRequestError`; `class WebhookOutcomeUnknown`; `async def post_webhook_json(url, payload)`; `async def transfer_private_media(url)`
 - **kestrel_sdk/workspaces/__init__.py** — Optional bounded transfer between a leased workspace and saved artifacts.
 - **kestrel_sdk/workspaces/models.py** — Bounded workspace transfer records.
   - `class TransferLimits`; `class WorkspaceRequest`; `class WorkspaceExportRequest`; `class WorkspaceSnapshot`; `class WorkspaceImportRequest`; `class WorkspaceMaterialization`; `class WorkspaceTransferStatus`
@@ -581,8 +581,10 @@ Repo entry points and standard project files.
   - `def test_public_surface()`; `def test_object_stat_is_immutable_and_owns_its_metadata()`; `def test_object_stat_compares_and_hashes_by_value()`; `def test_object_stat_refuses_malformed_fields(fields, error)`; `def test_object_stat_accepts_metadata_written_by_other_tools()`; `def test_error_hierarchy()`; `def test_errors_carry_their_facts()`; `def test_an_object_store_declares_whether_its_versions_are_unique_per_write()`
 - **tests/test_channel_delivery_contracts.py** — —
   - `class EchoChannel`; `class EchoDeliveryProvider`; `def test_async_channel_contract()`; `def test_async_delivery_contract()`; `def test_output_event_envelope_serializes_destination()`; `def test_entry_point_group_constants_are_stable()`
+- **tests/test_channel_verified_sender.py** — Verified-sender carrier on ChannelMessage (kestrel-sovereign#4586 S1).
+  - `def test_field_set_is_exactly_the_five_facts()`; `def test_verified_sender_is_exported_from_channels()`; `def test_valid_construction_keeps_values_unchanged()`; `def test_values_at_their_bound_are_accepted(field_name)`; `def test_evidence_entries_at_their_bounds_are_accepted()`; `def test_empty_or_non_printable_strings_are_refused(field_name, bad_value)`; `def test_over_long_strings_are_refused(field_name)`; `def test_surrounding_whitespace_is_refused_not_normalized(field_name, bad_value)`; `…`
 - **tests/test_channel_webhook.py** — —
-  - `def test_callback_round_trip_keeps_direct_text_and_receipt_separate()`; `def test_invalid_or_owner_bearing_event_is_rejected_without_quoting_text(extra)`; `def test_callback_enforces_the_existing_private_rpc_byte_limit()`; `def test_private_reply_excludes_attachments_and_alternate_destinations()`; `async def test_bounded_webhook_receipt()`; `def test_button_round_trip_separates_opaque_choices_from_authority()`
+  - `def test_callback_round_trip_keeps_direct_text_and_receipt_separate()`; `def test_invalid_or_owner_bearing_event_is_rejected_without_quoting_text(extra)`; `def test_callback_enforces_the_existing_private_rpc_byte_limit()`; `def test_private_reply_excludes_attachments_and_alternate_destinations()`; `async def test_bounded_webhook_receipt()`; `def test_button_round_trip_separates_opaque_choices_from_authority()`; `def test_voice_and_photo_contracts_are_private_and_scoped()`; `async def test_private_media_envelope_bounds_and_local_destination_denial()`
 - **tests/test_command_argument_binding.py** — ``!command`` argument binding: quoting, ``name=value`` and named failures (#73).
   - `def feature()`; `class TestFreeTextFirstParameter`; `class TestJsonArgumentWithSpaces`; `class TestNameValueBinding`; `class TestQuoting`; `class TestArgumentCount`
 - **tests/test_command_prefix_resolution.py** — ``Feature.get_skill_for_command`` and ``AgentTool.can_handle_command`` resolve whole words, longest first.
