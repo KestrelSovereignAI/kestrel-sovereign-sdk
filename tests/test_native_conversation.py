@@ -1,0 +1,128 @@
+"""Portable fixtures for the existing Core/Frinz native stream framing."""
+
+from importlib.resources import files
+import json
+
+import pytest
+from pydantic import ValidationError
+
+from kestrel_sdk.native_conversation import (
+    CONTRACT_VERSION,
+    ContinueConversationRequest,
+    ConversationHistory,
+    NativeConversationDecoder,
+    NativeStreamDecodeError,
+    native_conversation_schema,
+)
+
+
+_FIXTURES = json.loads(
+    files("kestrel_sdk.testing").joinpath("fixtures", "native_conversation_v1.json").read_text("utf-8")
+)
+
+
+def _events(chunks: list[bytes]) -> list[dict]:
+    decoder = NativeConversationDecoder(max_control_bytes=16384)
+    frames = [event for chunk in chunks for event in decoder.feed(chunk)]
+    frames.extend(decoder.finish())
+    # Merge neighboring text because chunk boundaries are not message boundaries.
+    result: list[dict] = []
+    for frame in frames:
+        if frame.kind == "text" and result and result[-1]["kind"] == "text":
+            result[-1]["text"] += frame.text
+        else:
+            result.append(frame.model_dump())
+    return result
+
+
+@pytest.mark.parametrize("case", _FIXTURES["streams"], ids=lambda case: case["name"])
+def test_stream_golden_fixtures_on_every_byte_boundary(case):
+    wire = case["wire"].encode("utf-8")
+    # Split even inside the multi-byte emoji, opening prefix and closing control.
+    for chunks in ([wire[:index], wire[index:]] for index in range(len(wire) + 1)):
+        if "error" in case:
+            with pytest.raises(NativeStreamDecodeError, match=case["error"]):
+                _events(chunks)
+        else:
+            assert _events(chunks) == case["events"]
+            assert case["terminal_observation"] == "not_proven_by_eof"
+    if "events" in case:
+        assert _events([bytes((byte,)) for byte in wire]) == case["events"]
+
+
+@pytest.mark.parametrize(
+    "wire",
+    [
+        b'\x1eKESTREL:RETRACT:{"request_id": "input-must-not-be-echoed", "extra": true}\x1e',
+        b'\x1eKESTREL:RETRACT:{"request_id": ["bad"]}\x1e',
+        b'\x1eKESTREL:REVISE:{"index":"3","tool_call_id":null,"tool_name":null}\x1e',
+        b'\x1eKESTREL:REVISE:not-json\x1e',
+    ],
+)
+def test_bad_known_frame_poisoned_without_echo_or_new_output(wire):
+    decoder = NativeConversationDecoder(max_control_bytes=512)
+    with pytest.raises(NativeStreamDecodeError, match="^Invalid native conversation control payload$"):
+        decoder.feed(wire)
+    with pytest.raises(NativeStreamDecodeError, match="decoder is closed"):
+        decoder.feed(b"Cannot render")
+
+
+@pytest.mark.parametrize("wire", [b"\xff", b"\xf0\x9f"])
+def test_invalid_or_truncated_utf8_is_not_replaced(wire):
+    with pytest.raises(NativeStreamDecodeError, match="^Invalid UTF-8 in native conversation stream$"):
+        _events([wire])
+
+
+def test_buffer_limit_applies_across_network_chunks():
+    decoder = NativeConversationDecoder(max_control_bytes=4)
+    assert decoder.feed(b"\x1eKE") == []
+    assert decoder.feed(b"ST") == []
+    with pytest.raises(NativeStreamDecodeError, match="control exceeds client limit"):
+        decoder.feed(b"R\x1e")
+
+
+def test_control_limit_counts_utf8_bytes_not_characters():
+    decoder = NativeConversationDecoder(max_control_bytes=3)
+    with pytest.raises(NativeStreamDecodeError, match="control exceeds client limit"):
+        decoder.feed("\x1e👋\x1e".encode())
+
+
+@pytest.mark.parametrize("limit", [False, 0, -1, 3.0])
+def test_client_limit_must_be_positive_integer(limit):
+    with pytest.raises(ValueError, match="positive integer"):
+        NativeConversationDecoder(max_control_bytes=limit)
+
+
+def test_history_preserves_roles_and_does_not_promote_host_decorations():
+    stored = ConversationHistory.model_validate(_FIXTURES["history"])
+    assert stored.session_id == "sess_example"
+    assert stored.encrypted_at_rest is True
+    assert [message.role for message in stored.messages] == ["user", "operator_notice", "assistant"]
+    assert "model" not in stored.messages[2].model_dump()
+
+
+@pytest.mark.parametrize("session_id", ["42", "sess_example", "93ff5ae3-976b-4f20-a133-ba7157382967"])
+def test_continuation_preserves_opaque_session_ids(session_id):
+    request = ContinueConversationRequest.model_validate({**_FIXTURES["continue_request"], "session_id": session_id})
+    assert request.session_id == session_id
+    assert request.model_dump()["input"] == "Vamos continuar?"
+
+
+@pytest.mark.parametrize("session_id", [None, False, 42, "", "  \t", ["sess_example"]])
+def test_continuation_rejects_missing_or_non_string_identity(session_id):
+    with pytest.raises(ValidationError):
+        ContinueConversationRequest.model_validate({**_FIXTURES["continue_request"], "session_id": session_id})
+
+
+def test_json_schema_has_canonical_refs_and_requires_explicit_tags():
+    bundle = native_conversation_schema()
+    assert bundle["x-kestrel-contract-version"] == CONTRACT_VERSION == _FIXTURES["contract_version"]
+    definitions = bundle["$defs"]
+    assert definitions["ContinueConversationRequest"]["required"] == ["input", "session_id"]
+    assert definitions["StreamEvent"]["discriminator"]["mapping"] == {
+        "retract": "#/$defs/StreamRetract",
+        "revise": "#/$defs/StreamRevise",
+        "text": "#/$defs/StreamText",
+    }
+    for model in ("StreamRetract", "StreamRevise", "StreamText"):
+        assert "kind" in definitions[model]["required"]

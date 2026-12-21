@@ -133,7 +133,7 @@ test = ["kestrel-sovereign-sdk[test]"]
 packages = ["kestrel_sdk"]
 
 [tool.hatch.build.targets.sdist]
-include = ["/kestrel_sdk/**/*", "/CHANGELOG.md", "/README.md", "/LICENSE", "/pyproject.toml", "/docs/llm-completion.md"]
+include = ["/kestrel_sdk/**/*", "/CHANGELOG.md", "/README.md", "/LICENSE", "/pyproject.toml", "/docs/llm-completion.md", "/docs/native-conversation.md"]
 
 [tool.pytest.ini_options]
 # --strict-markers: every marker in use must be registered (here or by a
