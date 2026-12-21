@@ -104,15 +104,19 @@ def test_deferred_controls_are_discarded_even_when_larger_than_the_buffer():
 
 def test_request_header_identity_is_decoded_once_for_retraction():
     assert decode_stream_request_id("a%2Fb%20%C3%A1%252F") == "a/b á%2F"
-    assert decode_stream_request_id("a+b") == "a+b"
-    with pytest.raises(NativeStreamDecodeError, match="Invalid native conversation request header"):
-        decode_stream_request_id("%FF")
-    with pytest.raises(NativeStreamDecodeError, match="Missing native conversation request identity"):
-        decode_stream_request_id("%20")
+    assert decode_stream_request_id("a%2Bb") == "a+b"
+    assert decode_stream_request_id("%20") == " "
+    assert decode_stream_request_id("%F0%9F%91%8B" * 256) == "👋" * 256
     request = ContinueConversationRequest.model_validate({
         "input": "Oi", "session_id": "sess_example", "request_id": "a/b",
     })
     assert request.request_id == "a/b"
+
+
+@pytest.mark.parametrize("header", ["", "%FF", "%", "%2", "a+b", "a/b", "á", "a" * 257])
+def test_request_header_rejects_out_of_contract_wire_forms(header):
+    with pytest.raises(NativeStreamDecodeError, match="Invalid native conversation request header"):
+        decode_stream_request_id(header)
 
 
 @pytest.mark.parametrize("limit", [False, 0, -1, 3.0])

@@ -7,6 +7,7 @@ completion. Hosts and their adapters decide whether a request is authorized.
 from __future__ import annotations
 
 import codecs
+import re
 from typing import Annotated, Literal
 from urllib.parse import unquote
 
@@ -24,11 +25,13 @@ _PREFIXES = {
 }
 _OBSERVED = frozenset(("REVISE", "RETRACT"))
 _LONGEST_PREFIX = max(map(len, _PREFIXES))
+_INVOCATION_HEADER = re.compile(r"(?:[A-Za-z0-9._~-]|%[A-Fa-f0-9]{2})+")
 
 # The host resolves these opaque identifiers. Core can return UUIDs, sess_*
 # identifiers and stringified legacy row IDs. Do not impose a UUID grammar.
 # Use an explicit portable character class; regex engines disagree on \s.
 OpaqueId = Annotated[str, StringConstraints(pattern=r"[^ \t\r\n\f\x0b]")]
+InvocationId = Annotated[str, StringConstraints(min_length=1, max_length=256)]
 
 
 class _Record(BaseModel):
@@ -40,7 +43,7 @@ class ContinueConversationRequest(_Record):
 
     input: str = Field(repr=False)
     session_id: OpaqueId = Field(repr=False)
-    request_id: OpaqueId | None = Field(default=None, repr=False)
+    request_id: InvocationId | None = Field(default=None, repr=False)
 
 
 class ConversationMessage(_Record):
@@ -82,7 +85,7 @@ class RetractPayload(_Record):
 
     model_config = ConfigDict(extra="ignore")
 
-    request_id: OpaqueId = Field(repr=False)
+    request_id: InvocationId = Field(repr=False)
 
 
 class StreamText(_Record):
@@ -122,12 +125,14 @@ def native_conversation_schema() -> dict[str, object]:
 def decode_stream_request_id(header_value: str) -> str:
     """Decode the Core response header once; RETRACT carries the unencoded ID."""
 
+    if not isinstance(header_value, str) or not 1 <= len(header_value) <= 3072 or not _INVOCATION_HEADER.fullmatch(header_value):
+        raise NativeStreamDecodeError("Invalid native conversation request header")
     try:
         decoded = unquote(header_value, errors="strict")
     except UnicodeDecodeError:
         raise NativeStreamDecodeError("Invalid native conversation request header") from None
-    if not decoded or not decoded.strip(" \t\r\n\f\v"):
-        raise NativeStreamDecodeError("Missing native conversation request identity")
+    if not 1 <= len(decoded) <= 256:
+        raise NativeStreamDecodeError("Invalid native conversation request header")
     return decoded
 
 
