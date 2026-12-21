@@ -2,6 +2,13 @@
 
 Lightweight SDK providing base interfaces, protocols, and utilities for Kestrel Sovereign feature package development. Feature packages depend on this SDK instead of the full framework, keeping dependencies minimal and development fast.
 
+## Native conversation contract
+
+`kestrel_sdk.native_conversation` defines the shared history projection,
+explicit continuation body, and the first native UTF-8 stream framing slice.
+See the [SDK schema and fixture guide](docs/native-conversation.md). It does
+not implement host selection, authorization, UI, or typed terminal receipts.
+
 ## Voice provider contracts
 
 `kestrel_sdk.voice` defines independent TTS, STT, and realtime conversation

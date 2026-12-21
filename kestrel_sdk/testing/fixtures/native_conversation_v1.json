@@ -1,0 +1,66 @@
+{
+  "contract_version": 1,
+  "producers": {
+    "core": "13b795db815b8fcd0058920e739e7552349f6a11",
+    "frinz": "15f364dff37a3943a955cbb563340fe5b9af5bbf"
+  },
+  "history": {
+    "session_id": "sess_example",
+    "messages": [
+      {"id": 17, "role": "user", "content": "Oi!", "encrypted": false, "created_at": "2026-12-20T12:00:00"},
+      {"id": 18, "role": "operator_notice", "content": "Notice", "encrypted": false, "created_at": "2026-12-20T12:00:01"},
+      {"id": 19, "role": "assistant", "content": "Olá!", "encrypted": false, "created_at": "2026-12-20T12:00:02", "metadata": null, "sender": null, "model": null, "provider": null}
+    ],
+    "message_count": 3,
+    "encrypted_at_rest": true,
+    "showing_decrypted": true
+  },
+  "continue_request": {"input": "Vamos continuar?", "session_id": "sess_example"},
+  "streams": [
+    {
+      "name": "bare_separators_and_unknown_markers_preserve_prose",
+      "wire": "a\u001eb\u001eKESTREL:UNKNOWN:visible\u001ec\u001eKESTREL:REVISE:{\"index\":3,\"tool_call_id\":null,\"tool_name\":null,\"future\":true}\u001e\u001eKESTREL:THINK:{}\u001ed\u001e",
+      "events": [
+        {"kind": "text", "text": "a\u001eb\u001eKESTREL:UNKNOWN:visible\u001ec"},
+        {"kind": "revise", "payload": {"index": 3, "tool_call_id": null, "tool_name": null}},
+        {"kind": "text", "text": "d\u001e"}
+      ],
+      "terminal_observation": "not_proven_by_eof"
+    },
+    {
+      "name": "utf8_revise_retract_and_deferred_controls",
+      "wire": "Olá 👋\u001eKESTREL:REVISE:{\"index\":3,\"tool_call_id\":null,\"tool_name\":null}\u001eVou verificar.\u001eKESTREL:TOOL:{\"phase\":\"done\",\"name\":\"example\",\"index\":3,\"ms\":4,\"detail\":null}\u001e\u001eKESTREL:PART:{\"type\":\"example\",\"data\":\"a\\u001eb\"}\u001e\u001eKESTREL:RETRACT:{\"request_id\":\"request-example\"}\u001eJá voltei.",
+      "events": [
+        {"kind": "text", "text": "Olá 👋"},
+        {"kind": "revise", "payload": {"index": 3, "tool_call_id": null, "tool_name": null}},
+        {"kind": "text", "text": "Vou verificar."},
+        {"kind": "retract", "payload": {"request_id": "request-example"}},
+        {"kind": "text", "text": "Já voltei."}
+      ],
+      "terminal_observation": "not_proven_by_eof"
+    },
+    {
+      "name": "legacy_stop_notice_is_prose_not_terminal_receipt",
+      "wire": "\n\n---\n⏹️ **Request stopped**\n\nType `!continue` to resume from where I left off, or start a new message.",
+      "events": [{"kind": "text", "text": "\n\n---\n⏹️ **Request stopped**\n\nType `!continue` to resume from where I left off, or start a new message."}],
+      "terminal_observation": "not_proven_by_eof"
+    },
+    {
+      "name": "legacy_error_notice_is_prose_not_terminal_receipt",
+      "wire": "\n\n---\n⚠️ **Error generating response.** The request could not be completed. Please try again; if it persists, check the server logs.",
+      "events": [{"kind": "text", "text": "\n\n---\n⚠️ **Error generating response.** The request could not be completed. Please try again; if it persists, check the server logs."}],
+      "terminal_observation": "not_proven_by_eof"
+    },
+    {
+      "name": "legacy_interruption_is_not_terminal_receipt",
+      "wire": "\n\n---\n⚠️ **Request interrupted**\n\nInvocation ownership was lost; retry the request.",
+      "events": [{"kind": "text", "text": "\n\n---\n⚠️ **Request interrupted**\n\nInvocation ownership was lost; retry the request."}],
+      "terminal_observation": "not_proven_by_eof"
+    },
+    {
+      "name": "interrupted_control_is_not_prose",
+      "wire": "\u001eKESTREL:RET",
+      "error": "Unterminated native conversation control"
+    }
+  ]
+}
