@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import codecs
 from typing import Annotated, Literal
+from urllib.parse import unquote
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, ValidationError
 
@@ -15,14 +16,19 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapte
 CONTRACT_VERSION = 1
 STREAM_MEDIA_TYPE = "text/plain"
 SESSION_ID_HEADER = "X-Session-Id"
+REQUEST_ID_HEADER = "X-Request-ID"
 _SEPARATOR = "\x1e"
-_NAMESPACE = "KESTREL:"
-_REVISE = "REVISE"
-_RETRACT = "RETRACT"
+_PREFIXES = {
+    f"{_SEPARATOR}KESTREL:{name}:": name
+    for name in ("REVISE", "RETRACT", "THINK", "TOOL", "PART")
+}
+_OBSERVED = frozenset(("REVISE", "RETRACT"))
+_LONGEST_PREFIX = max(map(len, _PREFIXES))
 
 # The host resolves these opaque identifiers. Core can return UUIDs, sess_*
 # identifiers and stringified legacy row IDs. Do not impose a UUID grammar.
-OpaqueId = Annotated[str, StringConstraints(pattern=r"\S")]
+# Use an explicit portable character class; regex engines disagree on \s.
+OpaqueId = Annotated[str, StringConstraints(pattern=r"[^ \t\r\n\f\x0b]")]
 
 
 class _Record(BaseModel):
@@ -34,6 +40,7 @@ class ContinueConversationRequest(_Record):
 
     input: str = Field(repr=False)
     session_id: OpaqueId = Field(repr=False)
+    request_id: OpaqueId | None = Field(default=None, repr=False)
 
 
 class ConversationMessage(_Record):
@@ -63,6 +70,8 @@ class ConversationHistory(_Record):
 class RevisePayload(_Record):
     """Pre-tool/post-tool boundary; the provider's index is not a sequence."""
 
+    model_config = ConfigDict(extra="ignore")
+
     index: int
     tool_call_id: str | None = Field(repr=False)
     tool_name: str | None = Field(repr=False)
@@ -70,6 +79,8 @@ class RevisePayload(_Record):
 
 class RetractPayload(_Record):
     """Retraction addresses only the invocation named in the control frame."""
+
+    model_config = ConfigDict(extra="ignore")
 
     request_id: OpaqueId = Field(repr=False)
 
@@ -102,11 +113,22 @@ def native_conversation_schema() -> dict[str, object]:
         ("StreamEvent", "validation", _stream_event_schema),
     ])
     bundle["$defs"]["StreamEvent"] = schemas[("StreamEvent", "validation")]
-    return {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "x-kestrel-contract-version": CONTRACT_VERSION,
-        **bundle,
-    }
+    # The union is already described by oneOf plus literal kind properties.
+    # Avoid optional, non-JSON-Schema keywords in strict consumer validators.
+    bundle["$defs"]["StreamEvent"].pop("discriminator", None)
+    return {"$schema": "https://json-schema.org/draft/2020-12/schema", **bundle}
+
+
+def decode_stream_request_id(header_value: str) -> str:
+    """Decode the Core response header once; RETRACT carries the unencoded ID."""
+
+    try:
+        decoded = unquote(header_value, errors="strict")
+    except UnicodeDecodeError:
+        raise NativeStreamDecodeError("Invalid native conversation request header") from None
+    if not decoded or not decoded.strip(" \t\r\n\f\v"):
+        raise NativeStreamDecodeError("Missing native conversation request identity")
+    return decoded
 
 
 class NativeStreamDecodeError(ValueError):
@@ -127,7 +149,9 @@ class NativeConversationDecoder:
             raise ValueError("max_control_bytes must be a positive integer")
         self._limit = max_control_bytes
         self._utf8 = codecs.getincrementaldecoder("utf-8")()
-        self._control: list[str] | None = None
+        self._prefix_tail = ""
+        self._control_name: str | None = None
+        self._control: list[str] = []
         self._control_size = 0
         self._closed = False
 
@@ -147,8 +171,15 @@ class NativeConversationDecoder:
         try:
             text = self._utf8.decode(chunk, final=final)
             events = self._assemble(text)
-            if final and self._control is not None:
+            if final and self._control_name is not None:
                 raise NativeStreamDecodeError("Unterminated native conversation control")
+            if final and self._prefix_tail:
+                # A lone separator is ordinary prose. A recognizable interrupted
+                # control prefix is not a visible message.
+                if self._prefix_tail != _SEPARATOR:
+                    raise NativeStreamDecodeError("Unterminated native conversation control")
+                events.append(StreamText(kind="text", text=self._prefix_tail))
+                self._prefix_tail = ""
         except UnicodeDecodeError:
             self._closed = True
             raise NativeStreamDecodeError("Invalid UTF-8 in native conversation stream") from None
@@ -160,38 +191,55 @@ class NativeConversationDecoder:
 
     def _assemble(self, text: str) -> list[StreamEvent]:
         events: list[StreamEvent] = []
-        for index, piece in enumerate(text.split(_SEPARATOR)):
-            if index:
-                if self._control is None:
-                    self._control = []
-                else:
-                    control = _parse_control("".join(self._control))
-                    if control is not None:
-                        events.append(control)
-                    self._control = None
-                    self._control_size = 0
-
-            if not piece:
+        text = self._prefix_tail + text
+        self._prefix_tail = ""
+        start = 0
+        while start < len(text):
+            if self._control_name is not None:
+                end = text.find(_SEPARATOR, start)
+                if self._control_name in _OBSERVED:
+                    piece = text[start:] if end < 0 else text[start:end]
+                    if piece:
+                        self._control_size += len(piece.encode("utf-8"))
+                        if self._control_size > self._limit:
+                            raise NativeStreamDecodeError("Native conversation control exceeds client limit")
+                        self._control.append(piece)
+                if end < 0:
+                    break
+                if self._control_name in _OBSERVED:
+                    events.append(_parse_control(self._control_name, "".join(self._control)))
+                self._control_name = None
+                self._control.clear()
+                self._control_size = 0
+                start = end + 1
                 continue
-            if self._control is None:
-                events.append(StreamText(kind="text", text=piece))
+
+            sep = text.find(_SEPARATOR, start)
+            if sep < 0:
+                events.append(StreamText(kind="text", text=text[start:]))
+                break
+            if sep > start:
+                events.append(StreamText(kind="text", text=text[start:sep]))
+            for prefix, name in _PREFIXES.items():
+                if text.startswith(prefix, sep):
+                    self._control_name = name
+                    start = sep + len(prefix)
+                    break
             else:
-                self._control_size += len(piece.encode("utf-8"))
-                if self._control_size > self._limit:
-                    raise NativeStreamDecodeError("Native conversation control exceeds client limit")
-                self._control.append(piece)
+                if len(text) - sep < _LONGEST_PREFIX and any(
+                    prefix.startswith(text[sep:]) for prefix in _PREFIXES
+                ):
+                    self._prefix_tail = text[sep:]
+                    break
+                events.append(StreamText(kind="text", text=_SEPARATOR))
+                start = sep + 1
         return events
 
 
-def _parse_control(frame: str) -> StreamRevise | StreamRetract | None:
-    if not frame.startswith(_NAMESPACE):
-        return None
-    name, _, payload = frame[len(_NAMESPACE):].partition(":")
+def _parse_control(name: str, payload: str) -> StreamRevise | StreamRetract:
     try:
-        if name == _REVISE:
+        if name == "REVISE":
             return StreamRevise(kind="revise", payload=RevisePayload.model_validate_json(payload))
-        if name == _RETRACT:
-            return StreamRetract(kind="retract", payload=RetractPayload.model_validate_json(payload))
+        return StreamRetract(kind="retract", payload=RetractPayload.model_validate_json(payload))
     except ValidationError:
         raise NativeStreamDecodeError("Invalid native conversation control payload") from None
-    return None

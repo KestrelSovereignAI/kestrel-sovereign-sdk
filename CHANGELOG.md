@@ -2,6 +2,15 @@
 
 All notable changes to this project are documented in this file.
 
+## 0.63.0 (unreleased)
+
+### Added
+
+- First native conversation contract slice (#170): schemas for history and
+  continuation, incremental UTF-8 decoding for known Core text-stream framing,
+  and packaged cross-language fixtures. No host authorization, wire-version
+  negotiation, or typed completion guarantee is introduced.
+
 ## 0.62.0 (2026-12-19)
 
 ### Added
