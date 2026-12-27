@@ -581,8 +581,11 @@ class InferenceModelStatement:
     and silently drops it would still be stated as accepting images. Proof
     needs a live run whose answer depends on what the image shows.
 
-    It has no free-text field, so neither the statement nor its public form
-    can carry provider text, model output or an endpoint.
+    It has no free-text field. Its only strings are ``lease_id`` and
+    ``model``, which a lease refuses unless they equal its own, so attached to
+    a lease it adds nothing to the public form beyond two enumerated values.
+    Whether those identifiers can hold an endpoint is the lease's question:
+    the identifier rule alone admits URL-shaped values.
     """
 
     lease_id: str
@@ -739,6 +742,10 @@ class InferenceLease:
         ``None`` means the provider stated nothing, which a strict host reads
         as unknown and refuses. The request's ``capabilities`` never enter the
         answer, in either direction.
+
+        A provider could return a subclass of this class that overrides this
+        method, so a host should require ``type(lease) is InferenceLease``
+        before it admits anything on the answer.
         """
 
         if not isinstance(modality, InferenceInputModality):
@@ -856,6 +863,13 @@ class InferenceLeaseProvider(Protocol):
     provider that cannot say how it knows what the deployed model accepts
     leaves it ``None``, which a strict host treats as unknown. It must never
     be copied from the request's ``capabilities``.
+
+    A provider that states anything puts its current statement on every READY
+    lease it returns, from ``acquire``, ``status`` and ``touch`` alike. A host
+    replaces its stored lease with each result, so a READY result without a
+    statement means the provider states nothing now. A host must not move a
+    statement from one lease object onto another: the binding checks
+    ``lease_id`` and ``model``, not which READY result the statement came on.
     """
 
     @property
