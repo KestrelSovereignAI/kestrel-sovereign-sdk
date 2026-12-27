@@ -48,6 +48,14 @@ omits the owner, endpoint, API key, and secret headers. Host code may read the
 `InferenceRoute` secret values in memory to configure `LLMService`; providers
 must never put credentials in public metadata or failure messages.
 
+A READY lease may carry an `InferenceModelStatement`: the provider's statement
+of what the served model accepts (`text`, `image`), bound to that lease's
+`lease_id` and `model`, with an enumerated `basis` saying how the provider
+knows. `InferenceLease.accepts_input()` answers from the statement alone and
+returns `None` when there is none; a request's `capabilities` are never
+evidence about the served model. A statement admits but does not prove: only a
+live run whose answer depends on the image does that.
+
 ## Visual computer use and durable artifacts
 
 `kestrel_sdk.computer_use` separates environment provisioning from visual

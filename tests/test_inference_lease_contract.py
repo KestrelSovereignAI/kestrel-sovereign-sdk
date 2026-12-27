@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 from dataclasses import FrozenInstanceError
 from datetime import UTC, datetime, timedelta
@@ -13,6 +14,7 @@ from pydantic import SecretStr
 
 from kestrel_sdk.llm import (
     INFERENCE_LEASE_PROVIDER_ENTRY_POINT_GROUP,
+    InferenceInputModality,
     InferenceLease,
     InferenceLeaseConstraintError,
     InferenceLeaseFailure,
@@ -21,6 +23,8 @@ from kestrel_sdk.llm import (
     InferenceLeaseQuote,
     InferenceLeaseRequest,
     InferenceLeaseState,
+    InferenceModelStatement,
+    InferenceModelStatementBasis,
     InferencePrivacy,
     InferenceProviderCapability,
     InferenceRoute,
@@ -638,3 +642,173 @@ def test_complete_provider_async_contract_is_awaitable() -> None:
         assert released.state is InferenceLeaseState.RELEASED
 
     asyncio.run(exercise())
+
+
+# Served-model statements (kestrel-sovereign#4698, rv-3712-3 condition 6).
+
+IMAGE = InferenceInputModality.IMAGE
+TEXT = InferenceInputModality.TEXT
+
+
+def make_statement(**overrides) -> InferenceModelStatement:
+    values = {
+        "lease_id": "lease-123",
+        "model": "qwen3:8b",
+        "input_modalities": (IMAGE, TEXT),
+        "basis": InferenceModelStatementBasis.PROVIDER_CATALOG,
+    }
+    values.update(overrides)
+    return InferenceModelStatement(**values)
+
+
+def test_model_statement_is_normalized_immutable_and_enumerated() -> None:
+    statement = make_statement(input_modalities=[TEXT, IMAGE])
+
+    assert statement.input_modalities == (IMAGE, TEXT)
+    assert statement.accepts(IMAGE) is True
+    assert make_statement(input_modalities=(TEXT,)).accepts(IMAGE) is False
+    with pytest.raises(FrozenInstanceError):
+        statement.input_modalities = (TEXT,)  # type: ignore[misc]
+
+
+@pytest.mark.parametrize(
+    ("overrides", "error", "message"),
+    [
+        ({"input_modalities": "image"}, TypeError, "not a string"),
+        ({"input_modalities": ("image", TEXT)}, TypeError, "InferenceInputModality"),
+        ({"input_modalities": ()}, ValueError, "unique modalities"),
+        ({"input_modalities": (IMAGE, IMAGE)}, ValueError, "unique modalities"),
+        ({"basis": "provider_catalog"}, TypeError, "InferenceModelStatementBasis"),
+        ({"basis": "the provider says so"}, TypeError, "InferenceModelStatementBasis"),
+        ({"lease_id": ""}, ValueError, "lease_id"),
+        ({"model": "has spaces in it"}, ValueError, "model"),
+    ],
+)
+def test_model_statement_rejects_free_text_and_malformed_values(
+    overrides, error, message
+) -> None:
+    with pytest.raises(error, match=message):
+        make_statement(**overrides)
+
+
+def test_model_statement_queries_take_only_enumerated_modalities() -> None:
+    lease = make_lease(model_statement=make_statement())
+
+    for query in (
+        make_statement().accepts,
+        lease.accepts_input,
+        make_lease().accepts_input,
+    ):
+        with pytest.raises(TypeError, match="InferenceInputModality"):
+            query("image")  # type: ignore[arg-type]
+
+
+def test_model_statement_public_form_has_only_enumerated_fields() -> None:
+    statement = make_statement(basis=InferenceModelStatementBasis.RUNTIME_REPORTED)
+    lease = make_lease(model_statement=statement)
+    public = lease.to_public_dict()
+
+    assert {field.name for field in dataclasses.fields(InferenceModelStatement)} == {
+        "lease_id",
+        "model",
+        "input_modalities",
+        "basis",
+    }
+    assert public["model_statement"] == {
+        "lease_id": "lease-123",
+        "model": "qwen3:8b",
+        "input_modalities": ["image", "text"],
+        "basis": "runtime_reported",
+    }
+    public_json = json.dumps(public)
+    for secret in ("did:kestrel:kite", "secret-pod.example", "route-api-key"):
+        assert secret not in public_json
+    assert make_lease().to_public_dict()["model_statement"] is None
+
+
+def test_model_statement_is_the_last_keyword_only_lease_field() -> None:
+    last = dataclasses.fields(InferenceLease)[-1]
+
+    assert last.name == "model_statement"
+    assert last.kw_only is True
+    assert last.default is None
+
+
+def test_request_without_vision_keeps_a_stated_vision_model() -> None:
+    request = make_request(capabilities=("chat", "tools"))
+    statement = make_statement()
+    lease = make_lease(model_statement=statement)
+
+    lease.validate_for(request, make_quote())
+    assert lease.model_statement is statement
+    assert lease.accepts_input(IMAGE) is True
+
+
+def test_request_with_vision_and_no_statement_stays_unknown() -> None:
+    request = make_request(capabilities=("chat", "vision"))
+    lease = make_lease()
+
+    lease.validate_for(request, make_quote())
+    assert lease.model_statement is None
+    assert lease.accepts_input(IMAGE) is None
+    assert lease.accepts_input(TEXT) is None
+
+
+def test_request_with_vision_does_not_override_a_text_only_statement() -> None:
+    request = make_request(capabilities=("chat", "vision"))
+    lease = make_lease(model_statement=make_statement(input_modalities=(TEXT,)))
+
+    lease.validate_for(request, make_quote())
+    assert lease.accepts_input(IMAGE) is False
+    assert lease.accepts_input(TEXT) is True
+
+
+def test_model_statement_is_bound_to_the_lease_id_and_model() -> None:
+    with pytest.raises(ValueError, match="lease_id must match"):
+        make_lease(model_statement=make_statement(lease_id="lease-other"))
+    with pytest.raises(ValueError, match="model must match the lease model"):
+        make_lease(model_statement=make_statement(model="other:8b"))
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        InferenceLeaseState.PENDING,
+        InferenceLeaseState.RELEASING,
+        InferenceLeaseState.RELEASED,
+        InferenceLeaseState.EXPIRED,
+        InferenceLeaseState.FAILED,
+    ],
+)
+def test_only_a_ready_lease_may_carry_a_model_statement(state) -> None:
+    overrides = {"state": state, "route": None}
+    if state is InferenceLeaseState.FAILED:
+        overrides["failure"] = InferenceLeaseFailure(
+            code="provider_failed",
+            message="Provider failed safely",
+        )
+    if state is InferenceLeaseState.EXPIRED:
+        overrides["expires_at"] = NOW + timedelta(minutes=2)
+    make_lease(**overrides)
+
+    with pytest.raises(ValueError, match="only a ready lease may carry a model"):
+        make_lease(model_statement=make_statement(), **overrides)
+
+
+def test_model_statement_must_be_the_exact_contract_type() -> None:
+    @dataclasses.dataclass(frozen=True)
+    class AlwaysAccepts(InferenceModelStatement):
+        def accepts(self, modality: InferenceInputModality) -> bool:
+            return True
+
+    with pytest.raises(TypeError, match="model_statement must be"):
+        make_lease(
+            model_statement=AlwaysAccepts(
+                lease_id="lease-123",
+                model="qwen3:8b",
+                input_modalities=(TEXT,),
+                basis=InferenceModelStatementBasis.PROVIDER_CATALOG,
+            )
+        )
+    with pytest.raises(TypeError, match="model_statement must be"):
+        make_lease(model_statement=make_statement().to_public_dict())
