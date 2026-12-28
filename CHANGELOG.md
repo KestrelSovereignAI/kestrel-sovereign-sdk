@@ -2,6 +2,44 @@
 
 All notable changes to this project are documented in this file.
 
+## Unreleased
+
+### Added
+
+- `kestrel_sdk.llm.InferenceModelStatement`, a provider's statement of what
+  the model it serves for one lease accepts (kestrel-sovereign#4698,
+  rv-3712-3 condition 6). It holds `lease_id`, `model`, `input_modalities`
+  (`InferenceInputModality` values: `text`, `image`) and `basis`
+  (`InferenceModelStatementBasis`: `provider_catalog` or `runtime_reported`).
+  It has no free-text field, and raw strings are refused for the modalities
+  and the basis. Its only strings, `lease_id` and `model`, must equal the
+  lease's own, so attached to a lease it adds nothing to the public form
+  beyond two enumerated values. The identifier rule alone admits URL-shaped
+  values, so keeping endpoints out of `model` remains the lease's job.
+- `InferenceLease.model_statement: InferenceModelStatement | None = None`,
+  the last field and keyword-only, so existing constructions are unchanged.
+  Only a READY lease may carry a statement, and its `lease_id` and `model`
+  must equal the lease's own; anything else raises `ValueError`. Only the
+  exact type is accepted (`TypeError` otherwise), so a subclass cannot
+  override `accepts`. `to_public_dict()` gains only a `model_statement` key
+  (a dictionary or `None`).
+- `InferenceLease.accepts_input(modality)` returns `True` or `False` from the
+  statement, and `None` when the provider stated nothing. The request's
+  `capabilities` never enter the answer: a request without `vision` keeps a
+  stated vision model, and a request with `vision` and no statement stays
+  unknown. A host should require `type(lease) is InferenceLease` before
+  admitting anything on the answer, because a provider could return a lease
+  subclass that overrides it.
+- The `InferenceLeaseProvider` docstring: a provider that states anything
+  puts its current statement on every READY lease it returns (`acquire`,
+  `status` and `touch`), and a host must not move a statement between lease
+  objects.
+
+A statement admits; it does not prove. A server that accepts an image part
+and drops it would still be stated as accepting images. Nothing in core reads
+the statement yet, and no provider makes one. `SDK_LLM_CONTRACT_VERSION` is
+unchanged, because the field is optional and providers need not set it.
+
 ## 0.62.0 (2026-12-19)
 
 ### Added

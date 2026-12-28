@@ -78,6 +78,7 @@ from .decisions import (
 )
 from .inference_lease import (
     INFERENCE_LEASE_PROVIDER_ENTRY_POINT_GROUP,
+    InferenceInputModality,
     InferenceLease,
     InferenceLeaseConstraintError,
     InferenceLeaseError,
@@ -90,6 +91,8 @@ from .inference_lease import (
     InferenceLeaseQuote,
     InferenceLeaseRequest,
     InferenceLeaseState,
+    InferenceModelStatement,
+    InferenceModelStatementBasis,
     InferencePrivacy,
     InferenceProviderCapability,
     InferenceRoute,
@@ -195,6 +198,7 @@ __all__ = [
     "ComputerUseOptions",
     "FileRef",
     "FilesMode",
+    "InferenceInputModality",
     "InferenceLease",
     "InferenceLeaseConstraintError",
     "InferenceLeaseError",
@@ -207,6 +211,8 @@ __all__ = [
     "InferenceLeaseQuote",
     "InferenceLeaseRequest",
     "InferenceLeaseState",
+    "InferenceModelStatement",
+    "InferenceModelStatementBasis",
     "InferencePrivacy",
     "InferenceProviderCapability",
     "InferenceRoute",

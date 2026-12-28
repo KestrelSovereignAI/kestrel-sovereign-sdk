@@ -82,6 +82,29 @@ _PRIVACY_EXPOSURE = {
 }
 
 
+class InferenceInputModality(str, Enum):
+    """A kind of input a served model accepts."""
+
+    TEXT = "text"
+    IMAGE = "image"
+
+
+class InferenceModelStatementBasis(str, Enum):
+    """How a provider knows what the model it serves for a lease accepts.
+
+    Every value names a source the provider read for the concrete deployment.
+    None of them is the request: a request's ``capabilities`` are the caller's
+    own word, and a host that counted them as evidence about the served model
+    would be comparing the request with itself.
+    """
+
+    PROVIDER_CATALOG = "provider_catalog"
+    """The provider's own catalog entry for the exact model it deployed."""
+
+    RUNTIME_REPORTED = "runtime_reported"
+    """The serving runtime reported the loaded model's inputs before READY."""
+
+
 class InferenceLeaseError(Exception):
     """Base exception for the remote-inference lease boundary."""
 
@@ -546,6 +569,69 @@ class InferenceLeaseFailure:
 
 
 @dataclass(frozen=True)
+class InferenceModelStatement:
+    """A provider's statement of what the model it serves for one lease accepts.
+
+    The statement is bound to one lease: ``lease_id`` and ``model`` must equal
+    that lease's own, and only a READY lease may carry it. A provider makes it
+    from what it knows about the concrete deployment (see
+    :class:`InferenceModelStatementBasis`), never from the request.
+
+    A statement admits; it does not prove. A server that accepts an image part
+    and silently drops it would still be stated as accepting images. Proof
+    needs a live run whose answer depends on what the image shows.
+
+    It has no free-text field. Its only strings are ``lease_id`` and
+    ``model``, which a lease refuses unless they equal its own, so attached to
+    a lease it adds nothing to the public form beyond two enumerated values.
+    Whether those identifiers can hold an endpoint is the lease's question:
+    the identifier rule alone admits URL-shaped values.
+    """
+
+    lease_id: str
+    model: str
+    input_modalities: tuple[InferenceInputModality, ...]
+    basis: InferenceModelStatementBasis
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self, "lease_id", _validate_identifier("lease_id", self.lease_id)
+        )
+        object.__setattr__(self, "model", _validate_identifier("model", self.model))
+        if isinstance(self.input_modalities, str):
+            raise TypeError("input_modalities must be a sequence, not a string")
+        modalities = tuple(self.input_modalities)
+        if any(not isinstance(item, InferenceInputModality) for item in modalities):
+            raise TypeError(
+                "input_modalities entries must be InferenceInputModality values"
+            )
+        if not modalities or len(modalities) != len(set(modalities)):
+            raise ValueError("input_modalities must contain unique modalities")
+        object.__setattr__(
+            self,
+            "input_modalities",
+            tuple(sorted(modalities, key=lambda modality: modality.value)),
+        )
+        if not isinstance(self.basis, InferenceModelStatementBasis):
+            raise TypeError("basis must be an InferenceModelStatementBasis")
+
+    def accepts(self, modality: InferenceInputModality) -> bool:
+        """Return whether the provider stated the served model accepts ``modality``."""
+
+        if not isinstance(modality, InferenceInputModality):
+            raise TypeError("modality must be an InferenceInputModality")
+        return modality in self.input_modalities
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "lease_id": self.lease_id,
+            "model": self.model,
+            "input_modalities": [modality.value for modality in self.input_modalities],
+            "basis": self.basis.value,
+        }
+
+
+@dataclass(frozen=True)
 class InferenceLease:
     """Provider state plus an optional host-only ready route."""
 
@@ -567,6 +653,7 @@ class InferenceLease:
     route: InferenceRoute | None = field(default=None, repr=False)
     failure: InferenceLeaseFailure | None = None
     metadata: Mapping[str, Any] = field(default_factory=dict)
+    model_statement: InferenceModelStatement | None = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
         for name in (
@@ -632,11 +719,40 @@ class InferenceLease:
             raise TypeError("failure must be an InferenceLeaseFailure")
         if self.state is not InferenceLeaseState.FAILED and self.failure is not None:
             raise ValueError("only a failed lease may carry a failure")
+        if self.model_statement is not None:
+            # Exact type: a subclass could override ``accepts`` and state
+            # anything the host asks it about.
+            if type(self.model_statement) is not InferenceModelStatement:
+                raise TypeError("model_statement must be an InferenceModelStatement")
+            if self.state is not InferenceLeaseState.READY:
+                raise ValueError("only a ready lease may carry a model statement")
+            if self.model_statement.lease_id != self.lease_id:
+                raise ValueError("model statement lease_id must match the lease")
+            if self.model_statement.model != self.model:
+                raise ValueError("model statement model must match the lease model")
         object.__setattr__(self, "metadata", _freeze_public_metadata(self.metadata))
 
     @property
     def is_terminal(self) -> bool:
         return self.state.is_terminal
+
+    def accepts_input(self, modality: InferenceInputModality) -> bool | None:
+        """Return what the provider stated about the served model and ``modality``.
+
+        ``None`` means the provider stated nothing, which a strict host reads
+        as unknown and refuses. The request's ``capabilities`` never enter the
+        answer, in either direction.
+
+        A provider could return a subclass of this class that overrides this
+        method, so a host should require ``type(lease) is InferenceLease``
+        before it admits anything on the answer.
+        """
+
+        if not isinstance(modality, InferenceInputModality):
+            raise TypeError("modality must be an InferenceInputModality")
+        if self.model_statement is None:
+            return None
+        return self.model_statement.accepts(modality)
 
     def assert_owner(self, owner_id: str) -> None:
         """Raise before returning any state to a non-owner."""
@@ -729,13 +845,32 @@ class InferenceLease:
             "route": self.route.to_public_dict() if self.route else None,
             "failure": self.failure.to_public_dict() if self.failure else None,
             "metadata": thaw_json(self.metadata),
+            "model_statement": (
+                self.model_statement.to_public_dict()
+                if self.model_statement is not None
+                else None
+            ),
         }
         return result
 
 
 @runtime_checkable
 class InferenceLeaseProvider(Protocol):
-    """Infrastructure-provider contract consumed by Kestrel core."""
+    """Infrastructure-provider contract consumed by Kestrel core.
+
+    A READY lease a provider returns may carry an
+    :class:`InferenceModelStatement` about the model it serves. Optional: a
+    provider that cannot say how it knows what the deployed model accepts
+    leaves it ``None``, which a strict host treats as unknown. It must never
+    be copied from the request's ``capabilities``.
+
+    A provider that states anything puts its current statement on every READY
+    lease it returns, from ``acquire``, ``status`` and ``touch`` alike. A host
+    replaces its stored lease with each result, so a READY result without a
+    statement means the provider states nothing now. A host must not move a
+    statement from one lease object onto another: the binding checks
+    ``lease_id`` and ``model``, not which READY result the statement came on.
+    """
 
     @property
     def provider_name(self) -> str:
@@ -783,6 +918,7 @@ class InferenceLeaseProvider(Protocol):
 
 __all__ = [
     "INFERENCE_LEASE_PROVIDER_ENTRY_POINT_GROUP",
+    "InferenceInputModality",
     "InferenceLease",
     "InferenceLeaseConstraintError",
     "InferenceLeaseError",
@@ -795,6 +931,8 @@ __all__ = [
     "InferenceLeaseQuote",
     "InferenceLeaseRequest",
     "InferenceLeaseState",
+    "InferenceModelStatement",
+    "InferenceModelStatementBasis",
     "InferencePrivacy",
     "InferenceProviderCapability",
     "InferenceRoute",
