@@ -119,7 +119,7 @@ Repo entry points and standard project files.
 - **kestrel_sdk/llm/errors.py** — Provider protocol failures shared by SDK-only adapters and their hosts.
   - `class LLMProtocolError`
 - **kestrel_sdk/llm/inference_lease.py** — Provider-neutral contracts for privately leased inference capacity.
-  - `class InferenceLeaseState`; `class InferencePrivacy`; `class InferenceLeaseError`; `class InferenceLeaseConstraintError`; `class InferenceLeaseNotFoundError`; `class InferenceLeaseOwnershipError`; `class InferenceLeaseProviderUnavailableError`; `class InferenceLeaseProvisioningError`; `…`
+  - `class InferenceLeaseState`; `class InferencePrivacy`; `class InferenceInputModality`; `class InferenceModelStatementBasis`; `class InferenceLeaseError`; `class InferenceLeaseConstraintError`; `class InferenceLeaseNotFoundError`; `class InferenceLeaseOwnershipError`; `…`
 - **kestrel_sdk/llm/model_info.py** — Standardized model metadata.
   - `class ModelCategory`; `class ModelInfo`
 - **kestrel_sdk/llm/provider.py** — Provider/route registration record.
